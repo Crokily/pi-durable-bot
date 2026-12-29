@@ -15,6 +15,7 @@ const { launchdManager, notYours, run, systemdManager, windowsManager } = await 
 const { BIN_DIR, PID_FILE, runningGateway } = await import("../src/core/home.ts");
 const { lingerCommand, USER_UNIT } = await import("../src/core/linger.ts");
 const { userError } = await import("../src/cli/control.ts");
+const { words } = await import("../src/cli/words.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 const POWERSHELL = process.platform === "win32" ? "powershell.exe" : "pwsh";
@@ -438,7 +439,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     return { manager, calls, printed };
   }
   it.runIf(hasPowerShell).each([
-    ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /failed: .*Task query access denied/s],
+    ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /: Task query access denied \(.*\)$/],
     ["its state is Queued", "[pscustomobject]@{ State = 'Queued' }", /: Windows gives its state as "Queued"$/],
     ["its state is Unknown", "[pscustomobject]@{ State = 'Unknown' }", /: Windows gives its state as "Unknown"$/],
   ] as const)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
@@ -571,7 +572,7 @@ describe("the Windows service's launcher", () => {
     await install();
     vbscript = false;
     failing = "Register-ScheduledTask : Access is denied.";
-    expect((await Effect.runPromise(Effect.flip(manager.restart()))).message).toBe(failing);
+    expect((await Effect.runPromise(Effect.flip(manager.restart()))).message).toBe(words().taskRefused(failing));
     expect(manager.installed()).toBe(true);
 
     failing = undefined;
@@ -599,7 +600,7 @@ describe("the Windows service's launcher", () => {
           "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ RunLevel = 'Highest' } } }",
           "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
           ...["Action", "Trigger", "SettingsSet", "Principal"].map((part) => `function New-ScheduledTask${part} { 'made' }`),
-          `function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Settings, $Principal, [string] $Description, [switch] $Force) ${refuses ? "Write-Error -Category PermissionDenied -Message 'Access is denied.'" : ""} }`,
+          `function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Settings, $Principal, [string] $Description, [switch] $Force) ${refuses ? "Write-Error -Category PermissionDenied -Message '拒绝访问。'" : ""} }`,
           "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
         ].join("; ");
         return run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options);
@@ -609,13 +610,38 @@ describe("the Windows service's launcher", () => {
       removeVncService: async () => true,
       removeAdmin: async () => true,
     });
-    expect((await Effect.runPromise(Effect.flip(through.restart()))).message).toMatch(/failed: .*Access is denied\./s);
+    const said = (await Effect.runPromise(Effect.flip(through.restart()))).message;
+    expect(said).toContain("拒绝访问 (");
+    expect(said).not.toContain("New-ScheduledTask");
     expect(existsSync(VBS)).toBe(true);
 
     refuses = false;
     await Effect.runPromise(through.restart());
     expect(existsSync(VBS)).toBe(false);
     expect(existsSync(JS)).toBe(true);
+  });
+
+  it("says that nothing ran while the gateway's log stays as it was at the start, after the old gateway's last words", async () => {
+    const log = join(process.env.POTS_HOME!, "logs", "gateway.log");
+    mkdirSync(dirname(log), { recursive: true });
+    writeFileSync(log, "from before\n");
+    const through = windowsManager({
+      exec: (_, args) => {
+        const stops = args.at(-1)!.includes("Stop-ScheduledTask");
+        if (stops) writeFileSync(log, "from before\nthe old gateway stops\n");
+        return Effect.succeed(stops ? "Ready" : "");
+      },
+      ask: async () => false,
+      hasVbscript: () => true,
+      removeVncService: async () => true,
+      removeAdmin: async () => true,
+    });
+    expect(through.nothingRan!()).toBe(false);
+    await Effect.runPromise(through.restart());
+    expect(through.nothingRan!()).toBe(true);
+    writeFileSync(log, "from before\nthe old gateway stops\nstarted\n");
+    expect(through.nothingRan!()).toBe(false);
+    rmSync(log);
   });
 
   it("takes back a new launcher whose task Windows did not make", async () => {

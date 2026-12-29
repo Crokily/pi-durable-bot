@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BIN_DIR, POTS_HOME, processRunning } from "../core/home.ts";
 import { hasVbscript, JSCRIPT_ENGINE, jscriptString, launcherFiles, wscriptArguments } from "./launcher.ts";
+import { asAdministrator, DECLINED, powershellArguments, psLiteral } from "./powershell.ts";
 
 export const ADMIN_TASK = "Pots admin";
 const TASK_PICKUP_MS = 30_000;
@@ -26,26 +27,25 @@ export interface AdminRequest {
   readonly caller: number;
 }
 
-export function isElevated(): boolean {
-  if (process.platform !== "win32") return process.getuid?.() === 0;
-  // S-1-16-12288 is ML_HIGH and S-1-16-16384 ML_SYSTEM: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/81d92bba-d22b-4a8c-908a-554ab29148ab
-  return /S-1-16-(12288|16384)\b/.test(whoamiGroups());
-}
-
-/** With UAC, an administrator gets the consent prompt: https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works#the-consent-prompt */
-export function isAdministrator(): boolean {
-  return /S-1-5-32-544\b/.test(whoamiGroups());
-}
-
 export const system32 = (program: string) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", program);
 
-function whoamiGroups(): string {
-  try {
-    return execFileSync(system32("whoami.exe"), ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return "";
+/** With UAC, an administrator's group is in the token for deny only until the consent prompt: https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works */
+const RIGHTS = `$me = [Security.Principal.WindowsIdentity]::GetCurrent(); $group = 'S-1-5-32-544'; if ($me.Groups.Value -contains $group) { 'elevated' } elseif ($me.Claims.Value -contains $group) { 'administrator' } else { 'user' }`;
+
+let rights: string | undefined;
+function windowsRights(): string {
+  if (rights === undefined) {
+    try {
+      rights = execFileSync("powershell.exe", powershellArguments(RIGHTS), { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      return "unknown";
+    }
   }
+  return rights;
 }
+
+export const isElevated = () => (process.platform === "win32" ? windowsRights() === "elevated" : process.getuid?.() === 0);
+export const isAdministrator = () => ["elevated", "administrator"].includes(windowsRights());
 
 function adminTaskInstalled(): boolean {
   if (process.platform !== "win32") return false;
@@ -341,30 +341,24 @@ export function writeVbs(file: string, text: string): void {
   writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
 }
 
-const psLiteral = (text: string) => `'${text.replaceAll("'", "''")}'`;
-
 export function registrationScript(launcher: string, folders: readonly string[]): string {
   return [
-    "$ErrorActionPreference = 'Stop'",
     "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent()",
     ...folders.map(
       (folder) =>
-        `icacls ${psLiteral(folder)} /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; if ($LASTEXITCODE -ne 0) { throw ${psLiteral(`icacls could not set who may change ${folder}`)} }`,
+        `icacls ${psLiteral(folder)} /inheritance:r /grant:r ('*' + $me.User.Value + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; if ($LASTEXITCODE -ne 0) { throw ${psLiteral(`icacls could not set who may change ${folder}`)} }`,
     ),
     `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psLiteral(wscriptArguments(launcher))}`,
     "$principal = New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Highest",
     "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel",
     `Register-ScheduledTask -TaskName ${psLiteral(ADMIN_TASK)} -Action $action -Principal $principal -Settings $settings -Description 'Runs administrator commands for Pots (pots admin), without a prompt each time.' -Force | Out-Null`,
-  ].join("\n");
+  ].join("; ");
 }
 
-const encoded = (script: string) => Buffer.from(script, "utf16le").toString("base64");
-
 function runElevatedScript(script: string, print: (line: string) => void): { ok: true } | { ok: false; reason: string } {
-  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded(script)];
   if (isElevated()) {
     try {
-      execFileSync("powershell.exe", args, { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      execFileSync("powershell.exe", powershellArguments(script), { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       return { ok: true };
     } catch (error) {
       return { ok: false, reason: String((error as { stderr?: string }).stderr ?? error).trim() };
@@ -374,13 +368,8 @@ function runElevatedScript(script: string, print: (line: string) => void): { ok:
     return { ok: false, reason: `Windows user ${userInfo().username} is not an administrator, so Windows would ask for an administrator's password` };
   }
   print("Windows now asks whether to let Pots make changes to this computer. Yes lets the bot run administrator commands without asking each time, as sudo without a password does on Linux; No keeps it without them.");
-  const prompt = [
-    "$ErrorActionPreference = 'Stop'",
-    `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ${psLiteral(args.join(" "))} } catch { Write-Output 'declined'; exit 3 }`,
-    "exit $p.ExitCode",
-  ].join("\n");
   try {
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded(prompt)], {
+    execFileSync("powershell.exe", powershellArguments(asAdministrator(script)), {
       windowsHide: true,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -389,8 +378,8 @@ function runElevatedScript(script: string, print: (line: string) => void): { ok:
     return { ok: true };
   } catch (error) {
     const failed = error as { status?: number; signal?: string; stdout?: string };
-    if (failed.signal) return { ok: false, reason: `nobody answered Windows' prompt within ${UAC_PROMPT_MS / 60_000} minutes` };
-    if (failed.status === 3) return { ok: false, reason: "the answer to Windows' prompt was No" };
+    if (failed.signal) return { ok: false, reason: `nobody answered Windows' prompt within ${UAC_PROMPT_MS / 60_000} minutes; if it is still on the screen, Yes there still sets it up` };
+    if (failed.status === DECLINED) return { ok: false, reason: "the answer to Windows' prompt was No" };
     return { ok: false, reason: `the script with administrator rights failed (exit code ${failed.status ?? "unknown"})` };
   }
 }

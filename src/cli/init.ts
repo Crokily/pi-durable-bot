@@ -162,7 +162,7 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       if (answer.why === "not-running" && !startedService && waited > GONE_WAIT_MS) return { reason: w.gatewayGone, service: true } as NoPage;
       if (waited >= GATEWAY_START_WAIT_MS) {
         const seconds = GATEWAY_START_WAIT_MS / 1000;
-        return { reason: answer.why === "not-running" ? w.serviceDidNotStart(seconds) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
+        return { reason: answer.why === "not-running" ? (service.nothingRan?.() ? w.nothingRan(seconds) : w.serviceDidNotStart(seconds)) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
       }
       if (answer.why === "starting") yield* tell;
       yield* Effect.sleep("500 millis");
@@ -278,7 +278,7 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
     });
     yield* Console.log(w.created(dir));
     if (bot.noService || (bot.serviceProblem !== undefined && runningGateway() === undefined)) {
-      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter(bot.serviceProblem)}`);
+      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter}`);
       yield* Console.log(`\n${w.noService(name)}`);
       return false;
     }
@@ -292,7 +292,7 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
       yield* Console.log(w.installingService(service.kind));
       yield* service.install({ system: bot.system });
     }
-    yield* waitForBot(id);
+    yield* waitForBot(id, service);
     return true;
   });
 

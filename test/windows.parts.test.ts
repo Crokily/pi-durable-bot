@@ -165,7 +165,7 @@ describe("pots admin's requests", () => {
     const script = registrationScript("C:\\Users\\ada\\.pots\\bin\\admin.vbs", ["C:\\Users\\ada\\.pots\\admin", "C:\\Users\\ada\\.pots\\bin"]);
     expect(script).toContain(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"C:\\Users\\ada\\.pots\\bin\\admin.vbs"'`);
     expect(script).toContain("New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Highest");
-    expect(script).toContain(`icacls 'C:\\Users\\ada\\.pots\\bin' /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'`);
+    expect(script).toContain(`icacls 'C:\\Users\\ada\\.pots\\bin' /inheritance:r /grant:r ('*' + $me.User.Value + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'`);
     expect(script).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel");
     expect(script).toContain("Register-ScheduledTask -TaskName 'Pots admin'");
   });

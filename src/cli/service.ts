@@ -11,6 +11,7 @@ import { lingerCommand, USER_UNIT } from "../core/linger.ts";
 import { pastProxy, proxyOf, setProxyCommand, usable, withoutLogin } from "../core/proxy.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { hasVbscript, jscriptString, launcherFiles, wscriptArguments } from "../windows/launcher.ts";
+import { powershellArguments, psLiteral } from "../windows/powershell.ts";
 import { botError, control, listBots, userError } from "./control.ts";
 import { systemProxy } from "./system-proxy.ts";
 import { words } from "./words.ts";
@@ -22,6 +23,7 @@ export interface ServiceManager {
   readonly uninstall: () => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly restart: () => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly logs: (options: { lines: number; follow: boolean }) => Effect.Effect<void, ReturnType<typeof userError>>;
+  readonly nothingRan?: () => boolean;
 }
 
 export class Service extends Context.Service<Service, ServiceManager>()("pots/Service") {}
@@ -36,7 +38,7 @@ const gateway = {
 };
 const LOG_FILE = join(LOGS_DIR, "gateway.log");
 
-export const run = (command: string, args: readonly string[], options: { input?: string; quiet?: boolean } = {}) =>
+export const run = (command: string, args: readonly string[], options: { input?: string; quiet?: boolean; onlyWhy?: boolean } = {}) =>
   Effect.try({
     try: () =>
       execFileSync(command, args, {
@@ -45,7 +47,9 @@ export const run = (command: string, args: readonly string[], options: { input?:
         stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.quiet ? "ignore" : "pipe"],
       }).trim(),
     catch: (error) => {
-      const stderr = (error as { stderr?: string }).stderr?.trim();
+      const { stderr: said, code, status } = error as { stderr?: string; code?: string; status?: number };
+      const stderr = said?.trim();
+      if (options.onlyWhy) return userError(stderr || code || `exit code ${status}`);
       return userError(`${command} ${args.join(" ")} failed${stderr ? `: ${stderr}` : ""}`);
     },
   });
@@ -359,9 +363,7 @@ export function systemdManager(files = { user: USER_UNIT, system: systemUnit }, 
 
 const TASK = "Pots";
 const launcher = launcherFiles(join(POTS_HOME, "bin"), "gateway");
-const powershellString = (text: string) => `'${text.replaceAll("'", "''")}'`;
-const STOP_AT_FIRST_ERROR = "$ErrorActionPreference = 'Stop'";
-const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
+const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
 const TASK_STATE = `$task = ${TASK_LOOKUP}; if ($task) { $task.State } else { 'Absent' }`;
 /**
  * A task in Ready or Disabled runs nothing; Queued and Running do, and Unknown does not say.
@@ -408,11 +410,18 @@ const windows: WindowsSystem = {
 };
 
 export function windowsManager({ exec, ask, hasVbscript, removeVncService, removeAdmin }: WindowsSystem = windows): ServiceManager {
-  const powershell = (script: string) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+  const powershell = (script: string) => exec("powershell.exe", powershellArguments(script), { onlyWhy: true });
+  const logSize = () => statSync(LOG_FILE, { throwIfNoEntry: false })?.size ?? 0;
+  let loggedBeforeStart: number | undefined;
+  const startTask = (script: string) =>
+    Effect.suspend(() => {
+      loggedBeforeStart = logSize();
+      return powershell(script).pipe(Effect.mapError((error) => userError(words().taskRefused(error.message))));
+    });
   const stopGateway = Effect.gen(function* () {
     const pid = runningGateway();
     if (pid !== undefined && (yield* Effect.promise(() => ask(pid)))) yield* ended(pid, STOP_TIMEOUT_MS);
-    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue; ${TASK_STATE}`));
+    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction SilentlyContinue; ${TASK_STATE}`));
     const left = stillOurs(pid);
     const killed = left === undefined ? undefined : yield* Effect.result(exec("taskkill", ["/PID", String(left), "/T", "/F"]));
     if (left !== undefined) yield* ended(left, 5_000);
@@ -469,16 +478,16 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
           );
         yield* stopGateway.pipe(
           Effect.andThen(
-            powershell(
+            startTask(
               [
-                ...(existsSync(replaced) ? [STOP_AT_FIRST_ERROR] : []),
-                `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${powershellString(wscriptArguments(file))}`,
+                `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psLiteral(wscriptArguments(file))}`,
                 "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
                 "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
                 `$level = if (${TASK_LOOKUP}.Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
                 "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
-                `Register-ScheduledTask -TaskName ${powershellString(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
-                `Start-ScheduledTask -TaskName ${powershellString(TASK)}`,
+                `Register-ScheduledTask -TaskName ${psLiteral(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force -ErrorAction SilentlyContinue -ErrorVariable refused | Out-Null`,
+                `Start-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction SilentlyContinue -ErrorVariable +refused`,
+                `if (${existsSync(replaced) ? "" : "-not $? -and "}$refused) { throw $refused[0] }`,
               ].join("; "),
             ),
           ),
@@ -498,7 +507,7 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
         const { VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
         if (!(yield* Effect.promise(() => removeVncService()))) yield* Console.log(`Pots' VNC service (${VNC_SERVICE}) is still there: removing it needs administrator rights.`);
         if (!(yield* Effect.promise(() => removeAdmin()))) yield* Console.log(`Windows' task "${ADMIN_TASK}" is still there: removing it needs administrator rights.`);
-        yield* powershell(`if ${TASK_LOOKUP} { Unregister-ScheduledTask -TaskName ${powershellString(TASK)} -Confirm:$false -ErrorAction Stop }`).pipe(
+        yield* powershell(`if ${TASK_LOOKUP} { Unregister-ScheduledTask -TaskName ${psLiteral(TASK)} -Confirm:$false -ErrorAction Stop }`).pipe(
           Effect.mapError((error) => userError(`could not remove Windows' task "${TASK}": ${error.message}`)),
         );
         for (const file of [launcher, adminLauncher()].flatMap(({ vbs, js }) => [vbs, js])) rmSync(file, { force: true });
@@ -508,9 +517,10 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
         ? manager.install({ system: false, admin: false })
         : Effect.gen(function* () {
             yield* stopGateway;
-            yield* powershell(`Start-ScheduledTask -TaskName ${powershellString(TASK)}`);
+            yield* startTask(`Start-ScheduledTask -TaskName ${psLiteral(TASK)}`);
           }),
     logs: (options) => tailFile(LOG_FILE, options),
+    nothingRan: () => logSize() === loggedBeforeStart,
   };
   return manager;
 }
@@ -574,16 +584,17 @@ export const outsideTheGateway = (args: readonly string[]) =>
 
 export interface BeforeRestart {
   readonly pid: number | undefined;
+  readonly nothingRan?: (() => boolean) | undefined;
   readonly errors: ReadonlyMap<string, string>;
 }
 
-export function beforeRestart(): BeforeRestart {
+export function beforeRestart(service: ServiceManager): BeforeRestart {
   const errors = new Map<string, string>();
   for (const id of listBots()) {
     const { mark } = botError(id);
     if (mark !== undefined) errors.set(id, mark);
   }
-  return { pid: runningGateway(), errors };
+  return { pid: runningGateway(), nothingRan: service.nothingRan, errors };
 }
 
 export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATEWAY_START_WAIT_MS) =>
@@ -594,7 +605,7 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     const live = Effect.gen(function* () {
       let found = runningGateway(checked);
       while (found === undefined || found === before.pid) {
-        if (Date.now() > deadline) return yield* Effect.fail(userError(`the gateway of ${POTS_HOME} did not start again within ${wait / 1000} seconds; see ${logs}`));
+        if (Date.now() > deadline) return yield* Effect.fail(userError(before.nothingRan?.() ? words().nothingRan(wait / 1000) : `the gateway of ${POTS_HOME} did not start again within ${wait / 1000} seconds; see ${logs}`));
         yield* Effect.sleep("500 millis");
         found = runningGateway(checked);
       }
@@ -672,7 +683,7 @@ export const takeProxy = (asks: boolean) =>
     if (runningGateway() === undefined) return;
     const service = yield* Service;
     if (!service.installed()) return yield* Console.log(words().proxyNeedsRestart);
-    const before = beforeRestart();
+    const before = beforeRestart(service);
     yield* service.restart();
     yield* Console.log(words().serviceStarting);
     yield* restarted(before);

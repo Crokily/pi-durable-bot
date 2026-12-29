@@ -137,7 +137,7 @@ const serviceInstall = Command.make(
       yield* sayIfNodeMisreads;
       if (yield* ServiceLayer.outsideTheGateway(["service", "install", ...(input.system ? ["--system"] : [])])) return;
       const service = yield* ServiceLayer.Service;
-      const before = ServiceLayer.beforeRestart();
+      const before = ServiceLayer.beforeRestart(service);
       yield* service.install(input);
       yield* Console.log(yield* ServiceLayer.restarted(before, `Installed and started (${service.kind})`));
       yield* ServiceLayer.sayIfItStopsAtLogout;
@@ -157,7 +157,7 @@ const serviceRestart = Command.make("restart", {}, () =>
     yield* sayIfNodeMisreads;
     if (yield* ServiceLayer.outsideTheGateway(["service", "restart"])) return;
     const service = yield* ServiceLayer.Service;
-    const before = ServiceLayer.beforeRestart();
+    const before = ServiceLayer.beforeRestart(service);
     yield* service.restart();
     yield* Console.log(yield* ServiceLayer.restarted(before));
   }),

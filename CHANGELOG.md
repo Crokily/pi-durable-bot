@@ -2,6 +2,12 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `pots update`. From a version before 0.9.12, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.16 (2026-12-29)
+
+### Fixed
+
+- A bot signed in to ChatGPT no longer waits indefinitely when the connection stays open but the reply goes silent. By default, Pots ends the request after five minutes of silence. A reply that keeps arriving can take longer. ([#415](https://github.com/Crokily/pi-durable-bot/pull/415))
+
 ## 0.9.15 (2026-12-29)
 
 This release makes it easier to install and sign in on a slow connection or a computer that needs a proxy.

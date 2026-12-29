@@ -8,6 +8,10 @@
 (* result. After a crash the tool runs again with the same task ID, so    *)
 (* src/gateway/log.ts sees the same send ID in gw_outbox.                *)
 (*                                                                         *)
+(* The bot goes by what the call says: "failed", the message did not go    *)
+(* out, and the bot may send it as a new one; "unclear", it may have gone  *)
+(* out, and the bot looks first.                                           *)
+(*                                                                         *)
 (* lineOf uses the place address the adapter gives for the destination,    *)
 (* or the destination itself, e.g. a person's address. Each address has    *)
 (* its own line in memory. A send waits for the one before it to end,      *)
@@ -22,6 +26,11 @@
 (*   (Telegram, Teams, WeChat, WhatsApp, a call on Google Meet), a send    *)
 (*   whose outcome is not known is not posted again: the call fails and    *)
 (*   says so.                                                              *)
+(* - The database can fail to take the outcome of a post. While another   *)
+(*   program holds it, the outbox tries four times, in the send's line.    *)
+(*   Then a message that went out is "unclear". The model leaves out a     *)
+(*   database that fails at a read: the call then does not say what an     *)
+(*   earlier run of it posted.                                             *)
 (* - In a call on Google Meet, the platform here is the channel's own list *)
 (*   of words to say: a send is done before its words are said. Words that *)
 (*   stay unsaid come to the bot as an event.                              *)
@@ -66,7 +75,7 @@ EXTENDS Naturals, Sequences
 CONSTANTS
     Calls,      \* the destination address of each send, in the order of the calls
     Notices,    \* the calls that may be skipped when their turn comes
-    Failures,   \* TRUE: the platform may refuse a post, or take it and lose its answer
+    Failures,   \* TRUE: the platform may refuse a post, or take it and lose its answer, and the database may not take the outcome
     CanLook,    \* TRUE: the channel has findSent
     MaxCrashes
 
@@ -183,7 +192,7 @@ Check(s) ==
 Untold(s) ==
     /\ ~CanLook
     /\ pc[s] = "check"
-    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ pc' = [pc EXCEPT ![s] = "unclear"]
     /\ Leave(s)
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
 
@@ -196,12 +205,15 @@ PlatformSend(s) ==
     /\ UNCHANGED <<outbox, done, line, crashes, retried, asked, kept, given>>
 
 \* Nothing is posted, and the call fails: the platform refuses the post, or no request reached it. The outbox knows that
-\* (NotSent or a connection that did not open, "unsent"), or cannot tell it from a lost answer ("sending").
+\* (NotSent or a connection that did not open), and records "unsent" when the database takes it, or it cannot tell it from
+\* a lost answer, and the call says that.
 Refused(s) ==
     /\ Failures
     /\ pc[s] = "send"
-    /\ \E state \in {"unsent", "sending"} : outbox' = [outbox EXCEPT ![s] = state]
-    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ \E state \in {"unsent", "sending"}, said \in {"failed", "unclear"} :
+        /\ state = "unsent" => said = "failed"
+        /\ outbox' = [outbox EXCEPT ![s] = state]
+        /\ pc' = [pc EXCEPT ![s] = said]
     /\ Leave(s)
     /\ UNCHANGED <<posted, done, crashes, retried, asked, kept, given, mismatched>>
 
@@ -210,7 +222,7 @@ LookFailed(s) ==
     /\ Failures
     /\ CanLook
     /\ pc[s] = "check"
-    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ pc' = [pc EXCEPT ![s] = "unclear"]
     /\ Leave(s)
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
 
@@ -220,7 +232,7 @@ Lost(s) ==
     /\ pc[s] = "send"
     /\ posted' = Append(posted, s)
     /\ mismatched' = (mismatched \/ given[s] # kept[s])
-    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ pc' = [pc EXCEPT ![s] = "unclear"]
     /\ Leave(s)
     /\ UNCHANGED <<outbox, done, crashes, retried, asked, kept, given>>
 
@@ -232,10 +244,19 @@ Record(s) ==
     /\ Leave(s)
     /\ UNCHANGED <<posted, done, crashes, retried, asked, kept, given, mismatched>>
 
+\* The message is on the platform, but the database does not take log.outboxDone: the call fails and says that the message
+\* may have been sent.
+NotRecorded(s) ==
+    /\ Failures
+    /\ pc[s] = "record"
+    /\ pc' = [pc EXCEPT ![s] = "unclear"]
+    /\ Leave(s)
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
+
 \* pi-durable journals the tool's result.
 Finish(s) ==
-    /\ pc[s] \in {"finish", "failed"}
-    /\ done' = [done EXCEPT ![s] = IF pc[s] = "finish" THEN "sent" ELSE "failed"]
+    /\ pc[s] \in {"finish", "failed", "unclear"}
+    /\ done' = [done EXCEPT ![s] = IF pc[s] = "finish" THEN "sent" ELSE pc[s]]
     /\ pc' = [pc EXCEPT ![s] = "idle"]
     /\ asked' = [asked EXCEPT ![s] = "none"]
     /\ given' = [given EXCEPT ![s] = "none"]
@@ -247,12 +268,12 @@ CrashAndRestart ==
     /\ crashes' = crashes + 1
     /\ pc' = [s \in SendIds |-> IF done[s] # "no" THEN "idle" ELSE "new"]
     /\ line' = [a \in Addresses |-> <<>>]
-    /\ retried' = retried \cup {s \in SendIds : pc[s] = "failed"}
+    /\ retried' = retried \cup {s \in SendIds : pc[s] \in {"failed", "unclear"}}
     /\ asked' = [s \in SendIds |-> "none"]
     /\ given' = [s \in SendIds |-> "none"]
     /\ UNCHANGED <<outbox, posted, done, kept, mismatched>>
 
-Step(s) == Call(s) \/ Turn(s) \/ Skip(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ Untold(s) \/ PlatformSend(s) \/ Refused(s) \/ LookFailed(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
+Step(s) == Call(s) \/ Turn(s) \/ Skip(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ Untold(s) \/ PlatformSend(s) \/ Refused(s) \/ LookFailed(s) \/ Lost(s) \/ Record(s) \/ NotRecorded(s) \/ Finish(s)
 
 Next == (\E s \in SendIds : Step(s)) \/ CrashAndRestart
 
@@ -261,9 +282,9 @@ Spec == Init /\ [][Next]_vars /\ \A s \in SendIds : WF_vars(Step(s))
 TypeOK ==
     /\ outbox \in [SendIds -> {"none", "sending", "unsent", "sent"}]
     /\ posted \in Seq(SendIds)
-    /\ done \in [SendIds -> {"no", "sent", "failed", "skipped"}]
+    /\ done \in [SendIds -> {"no", "sent", "failed", "unclear", "skipped"}]
     /\ \A s \in SendIds \ Notices : done[s] # "skipped"
-    /\ pc \in [SendIds -> {"new", "wait", "read", "begin", "check", "send", "record", "finish", "failed", "idle"}]
+    /\ pc \in [SendIds -> {"new", "wait", "read", "begin", "check", "send", "record", "finish", "failed", "unclear", "idle"}]
     /\ line \in [Addresses -> Seq(SendIds)]
     /\ crashes \in 0..MaxCrashes
     /\ retried \subseteq SendIds
@@ -286,6 +307,9 @@ SameAnswer == ~mismatched
 
 \* A send that finished well went out and is recorded.
 DoneMeansSent == \A s \in SendIds : done[s] = "sent" => outbox[s] = "sent" /\ Copies(s) = 1
+
+\* A call that fails without saying that the message may have gone out: it did not, and never will. The bot may send it as a new one.
+FailedMeansNotSent == \A s \in SendIds : done[s] = "failed" => Copies(s) = 0
 
 \* Posts to the same address are in send order. A failed send tried again may land later.
 InOrder ==

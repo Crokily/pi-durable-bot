@@ -1,3 +1,4 @@
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { AnyModel, Api, AuthInteraction, Model, Models, Provider } from "@earendil-works/pi-ai";
@@ -7,6 +8,7 @@ import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-ag
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { lock } from "proper-lockfile";
 import { POTS_HOME } from "../core/home.ts";
+import { hasLogin, tidyProxy } from "../core/proxy.ts";
 import { localMinute } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
 import { unguarded } from "./availability.ts";
@@ -32,7 +34,7 @@ export async function piFeatureOff(log: Log | undefined, feature: string, error:
 export type OpenModels = Models & Pick<ModelRuntime, "dispose">;
 
 export async function openModels(log?: Log): Promise<OpenModels> {
-  await usePiNetwork();
+  const idleMs = await usePiNetwork();
   const { ModelRuntime: Runtime } = await import("@earendil-works/pi-coding-agent");
   const models = await Runtime.create();
   const llama: { createLlamaProvider(): { provider: Provider } } = await import(piModule("./extensions/llama/provider.js"));
@@ -40,7 +42,7 @@ export async function openModels(log?: Log): Promise<OpenModels> {
   const codex = await piCodexProvider(log);
   if (codex) models.registerNativeProvider(withCodexImages(codex));
   await registerExtensionProviders(models);
-  return identify(await observeRequests(models, log)) as OpenModels;
+  return withDefaults(await observeRequests(models, log), idleMs) as OpenModels;
 }
 
 async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
@@ -145,13 +147,16 @@ function tryRegister(register: () => void): void {
   } catch {}
 }
 
-let network: Promise<void> | undefined;
-export function usePiNetwork(): Promise<void> {
+let network: Promise<number> | undefined;
+export function usePiNetwork(): Promise<number> {
   network ??= (async () => {
     const [settings, http] = await Promise.all([piSettings(), import(piModule("./core/http-dispatcher.js"))]);
     const { applyHttpProxySettings, configureHttpDispatcher } = http as { applyHttpProxySettings(proxy: string | undefined): void; configureHttpDispatcher(timeoutMs?: number): void };
     applyHttpProxySettings(settings().getGlobalSettings().httpProxy);
-    configureHttpDispatcher(settings().getHttpIdleTimeoutMs());
+    tidyProxy(process.env);
+    const idleMs = settings().getHttpIdleTimeoutMs();
+    configureHttpDispatcher(idleMs);
+    return idleMs;
   })();
   return network;
 }
@@ -159,9 +164,12 @@ export function usePiNetwork(): Promise<void> {
 export const POTS_IDENTITY: ClientIdentity = { attribution: { name: "Pots", url: "https://pots.sh" } };
 
 const IDENTIFIED = new Set<PropertyKey>(["stream", "complete", "streamSimple", "completeSimple", "streamDeferred", "fetchDeferred", "cancelDeferred", "generateImages", "classify"]);
-const STARTED = new Set<PropertyKey>(["stream", "complete", "streamSimple", "completeSimple", "generateImages", "classify"]);
+const STREAMED = new Set<PropertyKey>(["stream", "complete", "streamSimple", "completeSimple"]);
+const STARTED = new Set<PropertyKey>([...STREAMED, "generateImages", "classify"]);
 
-function identify(models: Models): Models {
+function withDefaults(models: Models, idleMs: number): Models {
+  // Only timeoutMs ends a silent WebSocket, and pi's own app takes it from the same setting: https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/src/core/sdk.ts#L333-L338
+  const timeoutMs = idleMs === 0 ? 2_147_483_647 : idleMs;
   return new Proxy(models, {
     get(target, property) {
       const value: unknown = Reflect.get(target, property, target);
@@ -170,6 +178,7 @@ function identify(models: Models): Models {
       return (model: ClientIdentityTarget, input: unknown, options?: { identity?: ClientIdentity; sessionId?: string }) =>
         value.call(target, model, input, {
           ...(STARTED.has(property) && options?.sessionId === undefined ? oneOffSessionId(model) : {}),
+          ...(STREAMED.has(property) ? { timeoutMs } : {}),
           ...options,
           identity: mergeClientIdentity(POTS_IDENTITY, options?.identity),
         });
@@ -258,6 +267,47 @@ export async function piDeviceId(): Promise<string> {
   const id = settings.getOrCreateDeviceId();
   await settings.flush();
   return id;
+}
+
+interface PiStorage {
+  withLock(scope: "global", change: (current: string | undefined) => string | undefined): void;
+}
+
+type PiProxySave =
+  | { file: string; outcome: "kept" | "invalid-json" | "access-denied" }
+  | { file: string; outcome: "unavailable"; code?: string };
+
+export async function keepPiProxy(httpProxy: string): Promise<PiProxySave | undefined> {
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+  const { FileSettingsStorage } = (await import(piModule("./core/settings-manager.js"))) as { FileSettingsStorage: new (cwd: string, agentDir: string) => PiStorage };
+  const agentDir = getAgentDir();
+  const file = join(agentDir, "settings.json");
+  let result: PiProxySave | undefined;
+  try {
+    new FileSettingsStorage(process.cwd(), agentDir).withLock("global", (current) => {
+      let settings: { httpProxy?: unknown } | undefined;
+      try {
+        settings = current?.trim() ? JSON.parse(current.replace(/^\uFEFF/, "")) : {};
+      } catch {}
+      if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+        result = { file, outcome: "invalid-json" };
+        return undefined;
+      }
+      if (settings.httpProxy === httpProxy) return undefined;
+      if (hasLogin(httpProxy)) {
+        mkdirSync(agentDir, { recursive: true });
+        writeFileSync(file, current ?? "", { mode: 0o600 });
+        chmodSync(file, 0o600);
+      }
+      result = { file, outcome: "kept" };
+      return `${JSON.stringify({ ...settings, httpProxy }, null, 2)}\n`;
+    });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") return { file, outcome: "access-denied" };
+    return { file, outcome: "unavailable", code };
+  }
+  return result;
 }
 
 const SETTINGS_MS = 5_000;

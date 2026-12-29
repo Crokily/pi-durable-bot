@@ -1,4 +1,4 @@
-import { ADMIN_TASK, adminTaskInstalled, isElevated, NOT_SET_UP, runAsAdmin, runThroughTask, serveRequests, setupAdmin } from "../windows/admin.ts";
+import { ADMIN_TASK, adminTaskProblem, isElevated, runAsAdmin, runThroughTask, serveRequests, setupAdmin } from "../windows/admin.ts";
 
 export const ADMIN_HELP = `pots admin <command> [args...]   run a command as administrator, without Windows' prompt (Windows only)
 pots admin --check                 whether pots admin works on this computer now; exit code 0 when it does
@@ -30,7 +30,8 @@ export async function runAdmin(args: readonly string[]): Promise<void> {
       console.log("pots admin works: this process runs as administrator already, so it runs commands itself.");
       return;
     }
-    if (!adminTaskInstalled()) return fail(NOT_SET_UP);
+    const problem = adminTaskProblem();
+    if (problem !== undefined) return fail(problem);
     let code: number;
     try {
       code = await runThroughTask(null, { out: () => {}, err: () => {} });

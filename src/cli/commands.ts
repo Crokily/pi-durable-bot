@@ -11,6 +11,7 @@ import { control, gatewayCall, listBots, userError } from "./control.ts";
 import { initCommand } from "./init.ts";
 import { loginCommand } from "./login.ts";
 import { mcpCommand } from "./mcp.ts";
+import { sayIfNodeMisreads } from "./misread-folder.ts";
 import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
 import { traceCommand } from "./trace.ts";
@@ -133,6 +134,7 @@ const serviceInstall = Command.make(
   { system: Flag.Boolean("system").pipe(Flag.withDefault(false), Flag.withDescription("Linux: a system service (needs sudo) instead of a user service.")) },
   (input) =>
     Effect.gen(function* () {
+      yield* sayIfNodeMisreads;
       if (yield* ServiceLayer.outsideTheGateway(["service", "install", ...(input.system ? ["--system"] : [])])) return;
       const service = yield* ServiceLayer.Service;
       const before = ServiceLayer.beforeRestart();
@@ -152,6 +154,7 @@ const serviceUninstall = Command.make("uninstall", {}, () =>
 
 const serviceRestart = Command.make("restart", {}, () =>
   Effect.gen(function* () {
+    yield* sayIfNodeMisreads;
     if (yield* ServiceLayer.outsideTheGateway(["service", "restart"])) return;
     const service = yield* ServiceLayer.Service;
     const before = ServiceLayer.beforeRestart();

@@ -1,10 +1,12 @@
 import { type Language, language } from "../core/language.ts";
+import { WINDOWS_INSTALL_LINE } from "../core/version.ts";
 
 const ended = (reason: string, mark: string): string => (/[.?!。？！]$/.test(reason.trim()) ? reason.trim() : reason.trim() + mark);
 
 export interface Words {
   intro: string;
   gitBashMissing: string;
+  misreadFolder: (version: string, folder: string) => string;
   permission: (user: string) => string;
   yes: string;
   no: string;
@@ -38,6 +40,17 @@ export interface Words {
   signInDone: string;
   signInFailed: (error: string) => string;
   providerRefusedKey: string;
+  noConnection: (proxy: string | undefined, set: string) => string;
+  proxyKept: (proxy: string, file: string) => string;
+  useSystemProxy: (proxy: string) => string;
+  systemProxyNotUsed: (proxy: string, set: string) => string;
+  proxyNotKept: (file: string, reason: string) => string;
+  proxySettingsInvalid: string;
+  proxySettingsDenied: string;
+  proxySettingsUnavailable: (code: string | undefined) => string;
+  noProxyNotKept: (hosts: string) => string;
+  proxyNeedsRestart: string;
+  proxyNotUsable: (proxy: string) => string;
   signInAgain: string;
   cancelled: string;
   addingAgy: (source: string) => string;
@@ -98,9 +111,11 @@ export interface Words {
   noServicePage: string;
   noServiceAfter: (reason: string) => string;
   tunnelStarting: string;
+  tunnelDownloading: (progress: string) => string;
   tunnelSetupNote: string;
   tunnelChatNote: string;
   lanNote: string;
+  unconfirmedNote: string;
   pageLost: (reason: string) => string;
   restartService: string;
   inTerminal: string;
@@ -130,6 +145,7 @@ export interface Words {
 const en: Words = {
   intro: "Pots: an AI coworker that lives on your computer.",
   gitBashMissing: "On Windows, Pots runs commands with Git Bash. Install Git for Windows (https://git-scm.com/download/win). Then run pots init again.",
+  misreadFolder: (version, folder) => `Node.js ${version} has a fault with folders such as ${folder}: files stay that Pots deletes, or Node.js stops without a word. Run the line below in PowerShell. It gives Pots a newer Node.js of its own. Your Node.js and your bots stay as they are.\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) =>
     `Pots uses the account that you are logged in with (${user}). It gets full control of this computer. It runs commands, installs software and uses the screen, mouse and keyboard. It does not ask you first. A computer or VM of its own is best. Continue?`,
   yes: "yes",
@@ -164,6 +180,20 @@ const en: Words = {
   signInDone: "Signed in.",
   signInFailed: (error) => `The sign-in did not work: ${error}`,
   providerRefusedKey: "The provider refused this key. Pots did not save it.",
+  noConnection: (proxy, set) =>
+    proxy
+      ? `this computer cannot connect to the provider through the proxy ${proxy}. Check that the proxy is on. To use another one, run ${set} here, with its address, and then this pots command again.`
+      : `this computer cannot connect to the provider. If it needs a proxy, run ${set} here, with your proxy's address, and then this pots command again.`,
+  proxyKept: (proxy, file) => `The address of the proxy, ${proxy}, is now kept for Pots in ${file}, which the pi command line reads too.`,
+  useSystemProxy: (proxy) => `This computer's settings have a proxy, ${proxy}. Should Pots use it too?`,
+  systemProxyNotUsed: (proxy, set) => `This computer's settings have a proxy, ${proxy}. Pots has not kept it. If Pots should use it, run ${set} and then this command again.`,
+  proxyNotKept: (file, reason) => `Pots could not save the proxy in ${file}. ${reason} Set httpProxy where you manage pi's settings, or set https_proxy for the Pots background service.`,
+  proxySettingsInvalid: "The file is not a valid JSON object. Fix the file and run this command again.",
+  proxySettingsDenied: "Pots does not have permission to change the file.",
+  proxySettingsUnavailable: (code) => `Pots could not read or write the file${code ? ` (${code})` : ""}.`,
+  noProxyNotKept: (hosts) => `NO_PROXY of this terminal also names ${hosts}. Pots does not keep that, so in the background it can go through the proxy to those too.`,
+  proxyNeedsRestart: "Restart the gateway that runs: it reads the address when it starts.",
+  proxyNotUsable: (proxy) => `This terminal uses the proxy ${proxy}. In the background, Pots can use an http:// or https:// proxy, but not this one. If it needs the proxy, set https_proxy and http_proxy to such an address of it and run this command again. In a password, write % as %25 and @ as %40.`,
   signInAgain: "Sign in again.",
   cancelled: "Cancelled.",
   addingAgy: (source) => `Adding pi-agy (${source}) to the extensions of Pots…`,
@@ -224,12 +254,14 @@ const en: Words = {
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
   noServicePage: "--no-service, and no Pots service runs to serve it",
   noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
-  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.",
+  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute. The first time, Pots also downloads the program for it (20 to 55 MB).",
+  tunnelDownloading: (progress) => `Still downloading cloudflared, the program that makes the link (${progress}). A slow connection needs some minutes for it.`,
   tunnelSetupNote:
     "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key, and can technically see it. If that matters to you, press Ctrl+C and set up in this terminal instead: pots init --terminal.",
   tunnelChatNote:
     "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key the bot asks for, and can technically see it. If that matters to you, answer such requests here with pots chat.",
   lanNote: "This link is plain HTTP on your local network: use it only on a network that you trust, such as your home's. What is typed on the page, such as an API key, is not encrypted.",
+  unconfirmedNote: "This link may take a few minutes to open, so wait and try again if it does not open.",
   pageLost: (reason) => `pots init cannot follow the setup page any more (${reason}). The page itself goes on; pots status shows the bot once it is made.`,
   restartService: "Restart it now (pots service restart), then open the setup page",
   inTerminal: "Set up here in the terminal",
@@ -259,6 +291,7 @@ const en: Words = {
 const zh: Words = {
   intro: "Pots：一个住在你电脑上的 AI 同事。",
   gitBashMissing: "在 Windows 上，Pots 用 Git Bash 跑命令。请先装 Git for Windows（https://git-scm.com/download/win），再运行 pots init。",
+  misreadFolder: (version, folder) => `Node.js ${version} 有个毛病：在 ${folder} 这样的文件夹里，Pots 要删的文件会删不掉，Node.js 也可能自己退出。请在 PowerShell 里运行下面这行。它给 Pots 单独装一份新的 Node.js，你的 Node.js 和 bot 都不变。\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) => `Pots 会用你现在登录的电脑账户（${user}），完全接管这台电脑。它会跑命令、装软件、用屏幕、鼠标和键盘，事先不问你。最好给它一台单独的电脑或虚拟机。继续吗？`,
   yes: "是",
   no: "否",
@@ -292,6 +325,20 @@ const zh: Words = {
   signInDone: "已登录。",
   signInFailed: (error) => `登录没成功：${error}`,
   providerRefusedKey: "服务商拒绝了这个密钥。Pots 没有保存它。",
+  noConnection: (proxy, set) =>
+    proxy
+      ? `这台电脑通过代理 ${proxy} 连不上服务商。请确认代理已打开。要换代理，请先在这里运行 ${set}（换成新的代理地址），再运行一次这个 pots 命令。`
+      : `这台电脑连不上服务商。如果它要用代理，请先在这里运行 ${set}（换成你的代理地址），再运行一次这个 pots 命令。`,
+  proxyKept: (proxy, file) => `已经替 Pots 把代理地址 ${proxy} 记在 ${file} 里，pi 命令行也会读这个文件。`,
+  useSystemProxy: (proxy) => `这台电脑的系统设置里开着代理 ${proxy}。要让 Pots 也用它吗？`,
+  systemProxyNotUsed: (proxy, set) => `这台电脑的系统设置里开着代理 ${proxy}，没有替 Pots 记下它。要让 Pots 也用它，请运行 ${set}，再运行一次这个命令。`,
+  proxyNotKept: (file, reason) => `Pots 没有把代理地址存到 ${file}。${reason}请在你管理 pi 设置的地方设定 httpProxy，或为 Pots 后台服务设定 https_proxy。`,
+  proxySettingsInvalid: "文件内容不是有效的 JSON 对象。请修好文件，再运行一次这个命令。",
+  proxySettingsDenied: "Pots 没有权限修改这个文件。",
+  proxySettingsUnavailable: (code) => `Pots 无法读取或写入这个文件${code ? `（${code}）` : ""}。`,
+  noProxyNotKept: (hosts) => `这个终端的 NO_PROXY 里还有 ${hosts}。Pots 不保存这一项，所以在后台运行时，访问它们也可能走代理。`,
+  proxyNeedsRestart: "请重启正在运行的网关：它启动时才读这个地址。",
+  proxyNotUsable: (proxy) => `这个终端用的是代理 ${proxy}。Pots 在后台运行时能用 http:// 或 https:// 地址的代理，用不了这一个。如果它需要代理，请把 https_proxy 和 http_proxy 都设成代理的这种地址，再运行一次这个命令。密码里的 % 要写成 %25，@ 要写成 %40。`,
   signInAgain: "重新登录。",
   cancelled: "已取消。",
   addingAgy: (source) => `正在把 pi-agy（${source}）加进 Pots 的扩展…`,
@@ -351,10 +398,12 @@ const zh: Words = {
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
   noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
-  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。",
+  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。第一次还要下载它的程序（20 到 55 MB）。",
+  tunnelDownloading: (progress) => `还在下载生成链接用的程序 cloudflared（${progress}）。网慢时要几分钟。`,
   tunnelSetupNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如密钥），技术上能看到。如果你在意，可以按 Ctrl+C，改在这个终端里设置：pots init --terminal。",
   tunnelChatNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如 bot 要的密钥），技术上能看到。如果你在意，可以在这里用 pots chat 填写这类请求。",
   lanNote: "这个链接是你局域网里的普通 HTTP：只在你信任的网络里用，比如家里的网络。页面上输入的内容（比如 API key）不加密。",
+  unconfirmedNote: "这个链接可能要等几分钟才能打开，打不开时等一会儿再试。",
   pageLost: (reason) => `pots init 没法再跟进设置页面（${reason}）。页面本身照常；bot 建好后，pots status 会显示它。`,
   restartService: "现在重启它（pots service restart），然后打开设置页面",
   inTerminal: "在这个终端里设置",
@@ -384,6 +433,7 @@ const zh: Words = {
 const pt: Words = {
   intro: "Pots: um colega de trabalho com IA que vive no seu computador.",
   gitBashMissing: "No Windows, o Pots usa o Git Bash para executar comandos. Instale o Git for Windows (https://git-scm.com/download/win). Depois, execute pots init de novo.",
+  misreadFolder: (version, folder) => `O Node.js ${version} tem uma falha com pastas como ${folder}: ficam arquivos que o Pots apaga, ou o Node.js para sem aviso. Execute a linha abaixo no PowerShell. Ela dá ao Pots um Node.js próprio e mais novo. O seu Node.js e os seus bots ficam como estão.\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) =>
     `O Pots usa a conta com que você entrou neste computador (${user}). Ele recebe controle total deste computador. Ele executa comandos, instala programas e usa a tela, o mouse e o teclado. Ele não pergunta antes. O melhor é um computador ou uma VM só para ele. Continuar?`,
   yes: "sim",
@@ -418,6 +468,20 @@ const pt: Words = {
   signInDone: "Conectado.",
   signInFailed: (error) => `Não foi possível entrar: ${error}`,
   providerRefusedKey: "O provedor recusou esta chave. O Pots não a salvou.",
+  noConnection: (proxy, set) =>
+    proxy
+      ? `este computador não consegue se conectar ao provedor pelo proxy ${proxy}. Confira se o proxy está ligado. Para usar outro, execute ${set} aqui, com o endereço dele, e depois este comando do pots de novo.`
+      : `este computador não consegue se conectar ao provedor. Se ele precisa de um proxy, execute ${set} aqui, com o endereço do seu proxy, e depois este comando do pots de novo.`,
+  proxyKept: (proxy, file) => `O endereço do proxy, ${proxy}, agora fica guardado para o Pots em ${file}, que o pi na linha de comando também lê.`,
+  useSystemProxy: (proxy) => `As configurações deste computador têm um proxy, ${proxy}. O Pots deve usá-lo também?`,
+  systemProxyNotUsed: (proxy, set) => `As configurações deste computador têm um proxy, ${proxy}. O Pots não o guardou. Para o Pots usá-lo também, execute ${set} e depois este comando de novo.`,
+  proxyNotKept: (file, reason) => `O Pots não conseguiu salvar o proxy em ${file}. ${reason} Defina httpProxy onde você gerencia as configurações do pi ou defina https_proxy para o serviço do Pots em segundo plano.`,
+  proxySettingsInvalid: "O arquivo não contém um objeto JSON válido. Corrija o arquivo e execute este comando de novo.",
+  proxySettingsDenied: "O Pots não tem permissão para alterar o arquivo.",
+  proxySettingsUnavailable: (code) => `O Pots não conseguiu ler ou gravar o arquivo${code ? ` (${code})` : ""}.`,
+  noProxyNotKept: (hosts) => `O NO_PROXY deste terminal também tem ${hosts}. O Pots não guarda isso, então em segundo plano ele pode passar pelo proxy para esses também.`,
+  proxyNeedsRestart: "Reinicie o gateway que está rodando: ele lê o endereço quando inicia.",
+  proxyNotUsable: (proxy) => `Este terminal usa o proxy ${proxy}. Em segundo plano, o Pots pode usar um proxy http:// ou https://, mas não este. Se ele precisa do proxy, defina https_proxy e http_proxy com um endereço assim e execute este comando de novo. Na senha, escreva % como %25 e @ como %40.`,
   signInAgain: "Entre de novo.",
   cancelled: "Cancelado.",
   addingAgy: (source) => `Adicionando o pi-agy (${source}) às extensões do Pots…`,
@@ -478,12 +542,14 @@ const pt: Words = {
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
   noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
-  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto.",
+  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto. Na primeira vez, o Pots também baixa o programa dele (20 a 55 MB).",
+  tunnelDownloading: (progress) => `Ainda baixando o cloudflared, o programa que faz o link (${progress}). Em uma conexão lenta, isso leva alguns minutos.`,
   tunnelSetupNote:
     "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave, e, tecnicamente, pode ver. Se isso importa para você, aperte Ctrl+C e configure neste terminal: pots init --terminal.",
   tunnelChatNote:
     "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave que o bot pede, e, tecnicamente, pode ver. Se isso importa para você, responda a esses pedidos aqui com pots chat.",
   lanNote: "Este link é HTTP simples na sua rede local: use só em uma rede em que você confia, como a de casa. O que é digitado na página, como uma chave de API, não é criptografado.",
+  unconfirmedNote: "Este link pode levar alguns minutos para abrir, então espere um pouco e tente de novo se não abrir.",
   pageLost: (reason) => `O pots init não consegue mais acompanhar a página de configuração (${reason}). A página continua; pots status mostra o bot quando ele for criado.`,
   restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
   inTerminal: "Configurar aqui no terminal",

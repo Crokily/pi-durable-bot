@@ -541,6 +541,16 @@ describe("translate", () => {
     expect(bold!.text).toBe("**Kit：日立列出的问题：**车队 dashboard 只显示历史数据。**today** and 2 \\* 3");
   });
 
+  it("reads the line right below a quote as the person's own words, as Slack shows it", async () => {
+    const { receive } = await connect();
+    const read = async (text: string) => (await receive(message({ text })))[0]!.text;
+    expect(await read("&gt; Table for 12?\n&gt; At seven?\n<@UBOT> no, *eight*\nand outside")).toBe("> Table for 12?\n> At seven?\n\n@Pots no, **eight**\nand outside");
+    expect(await read("&gt; one\nyes\n&gt; two\nno")).toBe("> one\n\nyes\n\n> two\n\nno");
+    expect(await read("&gt; one\n\nyes")).toBe("> one\n\nyes");
+    expect(await read("&gt;&gt;&gt; one\ntwo")).toBe("> > > one\n> > > two");
+    expect(await read("```\n&gt; code\nmore\n```")).toBe("```\n> code\nmore\n```");
+  });
+
   it("writes a huddle's card in words: who started it, who was in it, and how long it lasted", async () => {
     const { receive } = await connect();
     const room = { id: "R0H", created_by: ALICE.id, date_start: 1793080260, date_end: 0, has_ended: false, participants: [ALICE.id], participant_history: [] };

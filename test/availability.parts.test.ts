@@ -781,7 +781,7 @@ describe("the lines Pots posts while the model cannot answer", () => {
     const now = Date.parse("2026-12-02T03:00:00.000Z");
     const until = now + 30 * MINUTE;
     expect(waitingLine(OUTAGE_LINES, "limit", until, now)).toBe(`I am stuck: my model's usage limit is reached. I will carry on by myself at about ${formatClock(until, now)}.`);
-    expect(waitingLine(OUTAGE_LINES, "network", undefined, now)).toBe("I am stuck: I cannot reach my model's provider over the network. I will carry on by myself when it answers again.");
+    expect(waitingLine(OUTAGE_LINES, "network", undefined, now)).toBe("I am stuck: I cannot reach my model's provider over the network (if this goes on, check the connection or the proxy of the computer I run on). I will carry on by myself when it answers again.");
     const chinese = outageLines({ waiting: "我卡住了：{cause}。我会{when}自己接着做。", limit: "模型用量到上限了", at: "在大约 {time}" });
     expect(waitingLine(chinese, "limit", until, now)).toBe(`我卡住了：模型用量到上限了。我会在大约 ${formatClock(until, now)}自己接着做。`);
     expect(chinese.login).toBe(OUTAGE_LINES.login);
@@ -799,7 +799,7 @@ describe("the lines Pots posts while the model cannot answer", () => {
       "I stopped: my model's usage limit is reached. I will carry on by myself when it answers again. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.",
     );
     expect(endedLine(OUTAGE_LINES, "stopped", "network", undefined, now)).toBe(
-      "I stopped: I cannot reach my model's provider over the network. I will carry on by myself when it answers again. To go on sooner, someone can sign in to another account with pots login, or switch my model, on the computer I run on.",
+      "I stopped: I cannot reach my model's provider over the network (if this goes on, check the connection or the proxy of the computer I run on). I will carry on by myself when it answers again. To go on sooner, someone can sign in to another account with pots login, or switch my model, on the computer I run on.",
     );
     expect(endedLine(OUTAGE_LINES, "stopped", "overloaded", now - 1, now)).toMatch(/I will carry on by myself when it answers again\./);
     expect(endedLine(OUTAGE_LINES, "login", "other", undefined, now)).toBe(OUTAGE_LINES.login);

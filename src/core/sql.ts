@@ -9,6 +9,14 @@ export interface SqlExecutor {
   all<T extends object>(sql: string, ...params: SqlValue[]): Promise<T[]>;
 }
 
+// https://www.sqlite.org/rescode.html
+export const SQLITE = { BUSY: 5, IOERR: 10, FULL: 13 } as const;
+
+export function sqliteErrorIn(error: unknown, codes: readonly number[]): Error | undefined {
+  if (error instanceof AggregateError) return error.errors.map((each) => sqliteErrorIn(each, codes)).find((each) => each !== undefined);
+  return error instanceof Error && "errcode" in error && codes.includes(Number(error.errcode) & 0xff) ? error : undefined;
+}
+
 export type SqlValue = null | number | bigint | string | Uint8Array;
 
 export function addMissingColumns(sql: Sql, columns: readonly (readonly [table: string, column: string, type: string])[]): Promise<void> {

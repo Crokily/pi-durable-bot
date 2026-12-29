@@ -223,7 +223,7 @@ The script installs Node.js 24 when you do not have it, only for Pots (your own 
 
 Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
-You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
+You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win), and, when your user folder is not in plain English letters, such as `张三`, with the newest release of your Node.js version).
 
 `pots init` starts the gateway as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux; if Linux does not let Pots turn that on, Pots stops when you log out, and `pots init` prints the one command that keeps it on) and opens the setup page in your browser. On a computer without a desktop, such as a server over SSH, it asks where you set up: a link for your phone or another device (through the computer's public address or a Quick Tunnel, with a QR code), a link on your local network (when the computer has a private address there), or this terminal. `pots init --link` gives the link at once; `pots init --terminal` sets up in the terminal. The page asks you to accept that the bot gets full control of the computer, then two things, in your language (English, Chinese or Brazilian Portuguese):
 

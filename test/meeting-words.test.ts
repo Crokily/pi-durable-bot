@@ -59,14 +59,19 @@ describe("what is said is cut into messages", () => {
     expect(corrected("it costs 3,000 now", "it costs 3,000 now and then")).toEqual([["message", "it costs 3,000 now"], ["edit", "it costs 3,000 now and then"]]);
   });
 
-  test("while the bot stands back, words after a pause are a message of their own, and the rest of a name or its correction is not", () => {
-    const heard = (first: string, second: string, at: number, back = "on") =>
-      run([[0, 0, "back", back], [0, 1_000, "sound"], [900, 900, "text", "ann", first], [at - 200, at, "sound"], [at, at, "text", "ann", second]], at + 3_000).map(({ e, text }) => [e, text]);
-    const lamp = ["the lamp is broken", "the lamp is broken well where were we"] as const;
-    expect(heard(...lamp, 4_000)).toEqual([["message", "the lamp is broken"], ["message", "well where were we"]]);
-    expect(heard(...lamp, 4_000, "off")).toEqual([["message", lamp[0]], ["edit", lamp[1]]]);
-    for (const [first, second] of [["那个可", "那个可莉，你在吗"], ["Mary", "Mary Ann, are you there?"], ["Col", "Coly?"], ["Bob", "Bobby, can you help?"]] as const)
-      expect(heard(first, second, 3_000)).toEqual([["message", first], ["edit", second]]);
+  test("while the bot stands back, words that begin after a pause are a message of their own, and the rest of a name or its correction is not", () => {
+    const heard = (first: string, second: readonly string[], begins: number, back = "on") =>
+      run(
+        [[0, 0, "back", back], [0, 1_000, "sound"], [900, 900, "text", "ann", first], [begins, begins + 400 * second.length, "sound"], ...second.map((text, n): Step => [begins + 400 * n, begins + 400 * n, "text", "ann", text])],
+        begins + 400 * second.length + 3_000,
+      ).map(({ e, text }) => [e, text]);
+    const lamp = "the lamp is broken";
+    expect(heard(lamp, [`${lamp} well`, `${lamp} well where were we`], 3_000)).toEqual([["message", lamp], ["message", "well where were we"]]);
+    expect(heard(lamp, [`${lamp} well`, `${lamp} well where were we`], 3_000, "off")).toEqual([["message", lamp], ["edit", `${lamp} well where were we`]]);
+    const rest = "，能不能帮我查一下明天的天气";
+    const long = Array.from({ length: rest.length }, (_, n) => `那个可莉${rest.slice(0, n + 1)}`);
+    for (const [first, second] of [["那个可", long], ["Mary", ["Mary Ann", "Mary Ann are you there"]], ["Bob", ["Bobby", "Bobby can you help"]]] as const)
+      expect(heard(first, second, 1_550)).toEqual([["message", first], ["edit", second.at(-1)]]);
   });
 
   test("what someone says after the bot has answered is a new message", () => {

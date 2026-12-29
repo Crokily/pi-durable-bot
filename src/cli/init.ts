@@ -15,7 +15,7 @@ import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
 import { failIfNodeMisreads } from "./misread-folder.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
-import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service, takeProxy } from "./service.ts";
+import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, sayIfOnlyNow, Service, takeProxy } from "./service.ts";
 import { words } from "./words.ts";
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
@@ -142,7 +142,10 @@ const pageGateway = (system: boolean, interactive: boolean) =>
     for (;;) {
       const left = Math.max(0, since + GATEWAY_START_WAIT_MS - Date.now());
       const answer = Option.getOrElse(yield* gatewayCall("GET", "/setup/address").pipe(Effect.timeoutOption(left)), (): GatewayAnswer => ({ ok: false, why: "starting" }));
-      if (answer.ok) return undefined;
+      if (answer.ok) {
+        yield* sayIfOnlyNow(service);
+        return undefined;
+      }
       if (answer.why === "refused") return { reason: answer.error };
       if (answer.why === "old" && !restarted) {
         yield* Console.log(w.oldGateway(VERSION));
@@ -162,7 +165,7 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       if (answer.why === "not-running" && !startedService && waited > GONE_WAIT_MS) return { reason: w.gatewayGone, service: true } as NoPage;
       if (waited >= GATEWAY_START_WAIT_MS) {
         const seconds = GATEWAY_START_WAIT_MS / 1000;
-        return { reason: answer.why === "not-running" ? w.serviceDidNotStart(seconds) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
+        return { reason: answer.why === "not-running" ? (service.whyNothingRuns?.(seconds) ?? w.serviceDidNotStart(seconds)) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
       }
       if (answer.why === "starting") yield* tell;
       yield* Effect.sleep("500 millis");
@@ -278,12 +281,13 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
     });
     yield* Console.log(w.created(dir));
     if (bot.noService || (bot.serviceProblem !== undefined && runningGateway() === undefined)) {
-      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter(bot.serviceProblem)}`);
+      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter}`);
       yield* Console.log(`\n${w.noService(name)}`);
       return false;
     }
     const service = yield* Service;
-    if (runningGateway() !== undefined) {
+    const ran = runningGateway() !== undefined;
+    if (ran) {
       yield* Console.log(w.gatewayRuns(name));
     } else if (service.installed()) {
       yield* Console.log(w.startingGateway(service.kind));
@@ -292,7 +296,8 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
       yield* Console.log(w.installingService(service.kind));
       yield* service.install({ system: bot.system });
     }
-    yield* waitForBot(id);
+    yield* waitForBot(id, service);
+    if (!ran) yield* sayIfOnlyNow(service);
     return true;
   });
 

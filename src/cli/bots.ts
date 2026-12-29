@@ -6,16 +6,16 @@ import { createBot as writeBot, firstWake, idFor, makerOf, type NewBot } from ".
 import { runningGateway } from "../core/home.ts";
 import { language } from "../core/language.ts";
 import { botDir, botError, control, listBots, userError } from "./control.ts";
-import { GATEWAY_START_WAIT_MS } from "./service.ts";
+import { GATEWAY_START_WAIT_MS, type ServiceManager } from "./service.ts";
 
 export const createBot = (bot: NewBot) =>
   Effect.try({ try: () => writeBot(bot), catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
 
-export const waitForBot = (id: string) =>
+export const waitForBot = (id: string, service?: ServiceManager) =>
   control(id, "GET", "/status").pipe(
     Effect.retry({ schedule: Schedule.spaced("1 second") }),
     Effect.timeout(GATEWAY_START_WAIT_MS),
-    Effect.mapError(() => userError(`${id} did not start within ${GATEWAY_START_WAIT_MS / 1000} seconds; see pots service logs`)),
+    Effect.mapError(() => userError(service?.whyNothingRuns?.(GATEWAY_START_WAIT_MS / 1000) ?? `${id} did not start within ${GATEWAY_START_WAIT_MS / 1000} seconds; see pots service logs`)),
   );
 
 const create = Command.make(

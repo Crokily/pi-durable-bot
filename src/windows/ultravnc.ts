@@ -9,6 +9,7 @@ import { BIN_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { readSecrets, writeSecrets } from "../core/env-file.ts";
 import { encodeVncPasswordFile, VNC_HOST, VncError, type VncTarget } from "../pages/rfb.ts";
 import { adminAvailable, runAsAdmin, system32 } from "./admin.ts";
+import { powershellFile } from "./powershell.ts";
 
 export const ULTRAVNC_VERSION = "1.8.3.2";
 
@@ -445,7 +446,7 @@ export class PotsVnc implements OwnVnc {
     let output = "";
     const collect = (chunk: Buffer) => (output += chunk.toString("utf8"));
     try {
-      const code = await runAsAdmin([system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Source", files, "-Settings", temp, "-Hashes", hashes], {
+      const code = await runAsAdmin([system32("WindowsPowerShell\\v1.0\\powershell.exe"), ...powershellFile(script, { Source: files, Settings: temp, Hashes: hashes })], {
         out: collect,
         err: collect,
       });
@@ -529,7 +530,7 @@ export async function removeVncService(home = POTS_HOME): Promise<boolean> {
   const script = join(dir, "remove-service.ps1");
   writeFileSync(script, removalScript());
   let output = "";
-  const code = await runAsAdmin([system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
+  const code = await runAsAdmin([system32("WindowsPowerShell\\v1.0\\powershell.exe"), ...powershellFile(script)], {
     out: (chunk) => (output += chunk.toString("utf8")),
     err: () => {},
   }).catch(() => 1);

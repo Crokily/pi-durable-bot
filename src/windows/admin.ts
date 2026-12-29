@@ -71,7 +71,7 @@ export function adminTaskProblem(): string | undefined {
   const setup = "Windows then asks once, on this computer's screen, whether to let Pots make changes, and a person must answer Yes.";
   if (!adminTaskInstalled()) return `pots admin is not set up on this computer: Windows' task "${ADMIN_TASK}" is missing. pots admin --setup makes it; ${setup}`;
   const xml = adminTaskXml();
-  if (taskIsOff(xml)) return `pots admin does not work on this computer now: Windows' task "${ADMIN_TASK}" is off. A security program (antivirus) such as 360 can turn it off, and then calls it wscript.exe. Allow it to start there, then run pots admin --setup; ${setup}`;
+  if (taskIsOff(xml)) return `pots admin does not work on this computer now: Windows' task "${ADMIN_TASK}" is off. A security program (antivirus) such as 360 can turn it off: its list of startup programs names it pots admin. A person must turn it on again in that list.`;
   if (mayNeedVbscript(xml)) return `pots admin does not work on this computer now: this Windows does not have VBScript, and its task "${ADMIN_TASK}" needs VBScript or does not show what it runs. pots admin --setup makes the task again, without VBScript; ${setup}`;
   return undefined;
 }

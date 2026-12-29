@@ -1139,7 +1139,7 @@ process.stdout.write(wav);`,
       await call("join", { url: meet.url });
       await until(() => run("!document.getElementById('captions').hidden"));
       await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE kind = 'join' AND wake = 'judge_no'").length === 1, { what: "Ann in the call" });
-      judged = { related: 1, respond: 0.5 };
+      judged = { related: 1, respond: 0.4 };
       await run(`(async () => {
         await fake.voice(1_000);
         const id = await fake.says(2, "could you open the plan");
@@ -1174,7 +1174,7 @@ process.stdout.write(wav);`,
       await until(() => wakes().length > 3);
       expect(wakes()[3]).toMatch(/^\[wake\] no mention\. .* You have stepped back at .*; that ends when you say or show something in the call\n/);
       await until(async () => (await run("potsSeat.now().doing")) === "stands back");
-      judged = { related: 0.6, respond: 0.6 };
+      judged = { related: 0.4, respond: 0.4 };
       await run("fake.says(2, 'and turn the lamp off'), 1");
       expect(await decided("and turn the lamp off")).toBe("judge_no");
     } finally {

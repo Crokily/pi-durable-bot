@@ -13,7 +13,7 @@ let root: string;
 beforeAll(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "pots-cmd-")));
 });
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
 function write(bin: string, node: string, entry: string): string {
   mkdirSync(bin, { recursive: true });

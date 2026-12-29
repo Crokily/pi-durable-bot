@@ -24,6 +24,7 @@ export interface ServiceManager {
   readonly restart: () => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly logs: (options: { lines: number; follow: boolean }) => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly nothingRan?: () => boolean;
+  readonly startsAtSignIn?: Effect.Effect<boolean>;
 }
 
 export class Service extends Context.Service<Service, ServiceManager>()("pots/Service") {}
@@ -365,6 +366,7 @@ const TASK = "Pots";
 const launcher = launcherFiles(join(POTS_HOME, "bin"), "gateway");
 const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
 const TASK_STATE = `$task = ${TASK_LOOKUP}; if ($task) { $task.State } else { 'Absent' }`;
+const STOP_LAUNCHER = `if (Get-Process wscript -ErrorAction SilentlyContinue) { Get-CimInstance Win32_Process -Filter 'Name="wscript.exe"' -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains(${psLiteral(join(POTS_HOME, "bin", "gateway."))}) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }`;
 /**
  * A task in Ready or Disabled runs nothing; Queued and Running do, and Unknown does not say.
  * https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-state
@@ -413,15 +415,20 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
   const powershell = (script: string) => exec("powershell.exe", powershellArguments(script), { onlyWhy: true });
   const logSize = () => statSync(LOG_FILE, { throwIfNoEntry: false })?.size ?? 0;
   let loggedBeforeStart: number | undefined;
-  const startTask = (script: string) =>
-    Effect.suspend(() => {
+  const startWith = (file: string, task: string) =>
+    Effect.gen(function* () {
       loggedBeforeStart = logSize();
-      return powershell(script).pipe(Effect.mapError((error) => userError(words().taskRefused(error.message))));
+      const byTask = yield* Effect.result(powershell(task));
+      if (Result.isSuccess(byTask)) return true;
+      const refused = byTask.failure.message;
+      yield* powershell(`Get-ChildItem Env:POTS_* | Remove-Item; Start-Process -FilePath wscript.exe -ArgumentList ${psLiteral(wscriptArguments(file))}`).pipe(Effect.mapError(() => userError(words().taskRefused(refused))));
+      yield* Console.log(words().runsOnlyNow(refused));
+      return false;
     });
   const stopGateway = Effect.gen(function* () {
     const pid = runningGateway();
     if (pid !== undefined && (yield* Effect.promise(() => ask(pid)))) yield* ended(pid, STOP_TIMEOUT_MS);
-    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction SilentlyContinue; ${TASK_STATE}`));
+    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction SilentlyContinue; ${STOP_LAUNCHER}; ${TASK_STATE}`));
     const left = stillOurs(pid);
     const killed = left === undefined ? undefined : yield* Effect.result(exec("taskkill", ["/PID", String(left), "/T", "/F"]));
     if (left !== undefined) yield* ended(left, 5_000);
@@ -476,9 +483,10 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
               "",
             ].join("\r\n"),
           );
-        yield* stopGateway.pipe(
+        const byTask = yield* stopGateway.pipe(
           Effect.andThen(
-            startTask(
+            startWith(
+              file,
               [
                 `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psLiteral(wscriptArguments(file))}`,
                 "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
@@ -493,7 +501,7 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
           ),
           Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(file, { force: true })) : Effect.void)),
         );
-        rmSync(replaced, { force: true });
+        if (byTask) rmSync(replaced, { force: true });
         if (!fresh || options.admin === false) return;
         const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
         const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
@@ -517,10 +525,14 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
         ? manager.install({ system: false, admin: false })
         : Effect.gen(function* () {
             yield* stopGateway;
-            yield* startTask(`Start-ScheduledTask -TaskName ${psLiteral(TASK)}`);
+            yield* startWith(existsSync(launcher.js) ? launcher.js : launcher.vbs, `Start-ScheduledTask -TaskName ${psLiteral(TASK)}`);
           }),
     logs: (options) => tailFile(LOG_FILE, options),
     nothingRan: () => logSize() === loggedBeforeStart,
+    startsAtSignIn: Effect.suspend(() => exec("schtasks", ["/query", "/tn", TASK, "/xml"])).pipe(
+      Effect.map((xml) => !/<Settings>.*<Enabled>false<\/Enabled>.*<\/Settings>/s.test(xml.replaceAll("\0", ""))),
+      Effect.orElseSucceed(() => false),
+    ),
   };
   return manager;
 }

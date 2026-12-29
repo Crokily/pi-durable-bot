@@ -7,7 +7,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
@@ -489,12 +489,18 @@ describe("the Windows service's launcher", () => {
   const COMMAND = `cmd /s /c ""${process.execPath}" "${ENTRY}" start >> "${join(process.env.POTS_HOME!, "logs", "gateway.log")}" 2>&1"`;
   let vbscript: boolean;
   let failing: string | undefined;
+  let disabled: string | undefined;
+  let blocked: boolean;
+  let task: string | undefined;
   let scripts: string[];
   const manager = windowsManager({
-    exec: (_, args) => {
+    exec: (command, args) => {
+      if (command === "schtasks") return task === undefined ? Effect.fail(userError("ERROR: The system cannot find the file specified.")) : Effect.succeed(task);
       const script = args.at(-1)!;
       scripts.push(script);
+      if (script.includes("Start-Process")) return blocked ? Effect.fail(userError("Access is denied")) : Effect.succeed("");
       if (failing !== undefined && script.includes("Register-ScheduledTask")) return Effect.fail(userError(failing));
+      if (disabled !== undefined && script.includes("Start-ScheduledTask")) return Effect.fail(userError(disabled));
       return Effect.succeed(script.includes("Stop-ScheduledTask") ? "Ready" : "");
     },
     ask: async () => false,
@@ -509,6 +515,8 @@ describe("the Windows service's launcher", () => {
     vbscript = true;
     scripts = [];
     failing = undefined;
+    disabled = undefined;
+    blocked = false;
     for (const file of [VBS, JS]) rmSync(file, { force: true });
   });
 
@@ -572,8 +580,9 @@ describe("the Windows service's launcher", () => {
     await install();
     vbscript = false;
     failing = "Register-ScheduledTask : Access is denied.";
-    expect((await Effect.runPromise(Effect.flip(manager.restart()))).message).toBe(words().taskRefused(failing));
-    expect(manager.installed()).toBe(true);
+    await Effect.runPromise(manager.restart());
+    expect(scripts.at(-1)).toContain(`Start-Process -FilePath wscript.exe -ArgumentList '//Nologo //E:JScript "${JS}"'`);
+    expect(existsSync(VBS)).toBe(true);
 
     failing = undefined;
     scripts = [];
@@ -644,11 +653,36 @@ describe("the Windows service's launcher", () => {
     rmSync(log);
   });
 
-  it("takes back a new launcher whose task Windows did not make", async () => {
+  it("starts Pots without its task when Windows does not make or start it, and says that it does not start at sign-in", async () => {
+    const said = vi.spyOn(console, "log").mockImplementation(() => {});
+    failing = "Access is denied (HRESULT 0x80070005,Register-ScheduledTask)";
+    await install();
+    const direct = `Start-Process -FilePath wscript.exe -ArgumentList '"${VBS}"'`;
+    expect(scripts.at(-1)).toContain(direct);
+    expect(manager.installed()).toBe(true);
+    disabled = "The task is disabled (HRESULT 0x80041326,Start-ScheduledTask)";
+    await Effect.runPromise(manager.restart());
+    expect(scripts.at(-1)).toContain(direct);
+    expect(said.mock.calls.map(([line]) => line)).toEqual([words().runsOnlyNow(failing), words().runsOnlyNow(disabled)]);
+    said.mockRestore();
+  });
+
+  it("takes back a new launcher that Windows does not start either way", async () => {
     vbscript = false;
-    failing = "Register-ScheduledTask : Access is denied.";
-    await Effect.runPromise(Effect.flip(manager.install({ system: false, admin: false })));
+    failing = "Access is denied (HRESULT 0x80070005,Register-ScheduledTask)";
+    blocked = true;
+    expect((await Effect.runPromise(Effect.flip(manager.install({ system: false, admin: false })))).message).toBe(words().taskRefused(failing));
     expect(manager.installed()).toBe(false);
+  });
+
+  it.each([
+    ["is there and on", "<Task><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Settings><Enabled>true</Enabled></Settings></Task>", true],
+    ["is off", "<Task><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Settings><Hidden>false</Hidden><Enabled>false</Enabled></Settings></Task>", false],
+    ["says nothing of it", "<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers><Settings><Hidden>false</Hidden></Settings></Task>", true],
+    ["is missing", undefined, false],
+  ] as const)("knows whether Pots starts at sign-in when its task %s", async (_, xml, starts) => {
+    task = xml;
+    expect(await Effect.runPromise(manager.startsAtSignIn!)).toBe(starts);
   });
 });
 

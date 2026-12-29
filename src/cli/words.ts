@@ -9,6 +9,12 @@ const BLOCKED: Record<Language, string> = {
   pt: "Um programa de segurança (antivírus) pode bloquear isso, às vezes sem perguntar. Libere o Pots no registro de bloqueios dele e rode pots service install.",
 };
 
+const ALLOW: Record<Language, string> = {
+  en: "A security program (antivirus) can turn it off, and then calls it wscript.exe, not Pots. Allow it to start there, then run pots service install. Until then, pots service restart starts Pots.",
+  zh: "360 这类安全软件会关掉它，弹窗里写的是 wscript.exe，不是 Pots。请在安全软件里允许它开机启动，再运行 pots service install。在那之前，用 pots service restart 启动 Pots。",
+  pt: "Um programa de segurança (antivírus) pode desligá-la, e então a chama de wscript.exe, não de Pots. Permita que ela inicie nele e rode pots service install. Até lá, pots service restart inicia o Pots.",
+};
+
 export interface Words {
   intro: string;
   gitBashMissing: string;
@@ -113,6 +119,8 @@ export interface Words {
   serviceDidNotStart: (seconds: number) => string;
   taskRefused: (reason: string) => string;
   nothingRan: (seconds: number) => string;
+  runsOnlyNow: (reason: string) => string;
+  notAtSignIn: string;
   serviceDoesNotAnswer: (seconds: number) => string;
   gatewayGone: string;
   restartOld: string;
@@ -259,6 +267,8 @@ const en: Words = {
   serviceDidNotStart: (seconds) => `the Pots service did not start within ${seconds} seconds (pots service logs shows why)`,
   taskRefused: (reason) => `Windows did not let Pots make or start its scheduled task: ${ended(reason, ".")} ${BLOCKED.en}`,
   nothingRan: (seconds) => `Windows started the Pots service, but nothing of it ran for ${seconds} seconds. ${BLOCKED.en}`,
+  runsOnlyNow: (reason) => `Pots runs now, but it does not start by itself when you sign in: Windows did not let its scheduled task start, ${ended(reason, ".")} ${ALLOW.en}`,
+  notAtSignIn: `Pots does not start by itself when you sign in: Windows' scheduled task for it is off or missing. ${ALLOW.en}`,
   serviceDoesNotAnswer: (seconds) => `the Pots service did not answer within ${seconds} seconds (pots service logs shows why)`,
   gatewayGone: "the Pots gateway that ran has stopped (its log shows why: pots service logs, or the terminal where it ran)",
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
@@ -405,6 +415,8 @@ const zh: Words = {
   serviceDidNotStart: (seconds) => `Pots 后台服务 ${seconds} 秒内没有启动（pots service logs 里有原因）`,
   taskRefused: (reason) => `Windows 没有让 Pots 建好或启动它的计划任务：${ended(reason, "。")}${BLOCKED.zh}`,
   nothingRan: (seconds) => `Windows 启动了 Pots 后台服务，但 ${seconds} 秒里什么都没有运行。${BLOCKED.zh}`,
+  runsOnlyNow: (reason) => `Pots 现在在运行，但你登录电脑时它不会自己启动：Windows 没有让它的计划任务启动，${ended(reason, "。")}${ALLOW.zh}`,
+  notAtSignIn: `你登录电脑时，Pots 不会自己启动：Windows 里它的计划任务被关掉了，或者不在了。${ALLOW.zh}`,
   serviceDoesNotAnswer: (seconds) => `Pots 后台服务 ${seconds} 秒内没有应答（pots service logs 里有原因）`,
   gatewayGone: "刚才在运行的 Pots 网关停了（它的日志里有原因：pots service logs，或它运行的那个终端）",
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
@@ -551,6 +563,8 @@ const pt: Words = {
   serviceDidNotStart: (seconds) => `o serviço do Pots não iniciou em ${seconds} segundos (pots service logs mostra por quê)`,
   taskRefused: (reason) => `O Windows não deixou o Pots criar ou iniciar a tarefa agendada dele: ${ended(reason, ".")} ${BLOCKED.pt}`,
   nothingRan: (seconds) => `O Windows iniciou o serviço do Pots, mas nada dele rodou em ${seconds} segundos. ${BLOCKED.pt}`,
+  runsOnlyNow: (reason) => `O Pots está rodando agora, mas não inicia sozinho quando você entra no computador: o Windows não deixou a tarefa agendada dele iniciar, ${ended(reason, ".")} ${ALLOW.pt}`,
+  notAtSignIn: `O Pots não inicia sozinho quando você entra no computador: a tarefa agendada dele no Windows está desligada ou não existe. ${ALLOW.pt}`,
   serviceDoesNotAnswer: (seconds) => `o serviço do Pots não respondeu em ${seconds} segundos (pots service logs mostra por quê)`,
   gatewayGone: "o gateway do Pots que estava rodando parou (o log dele mostra por quê: pots service logs, ou o terminal onde ele rodava)",
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",

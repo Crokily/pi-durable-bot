@@ -215,8 +215,9 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     expect(await at(`/s/${secret.token}`, save)).toMatchObject({ status: 303, location: secret.token });
     expect(readFileSync(join(home, "secrets", "demo.env"), "utf8")).not.toContain("second");
 
-    const ended = [`/p/${unlinked.token}/`, `/p/${deleted.token}/`, `/p/${replaced.token}/`, `/p/${"A".repeat(24)}/`, `/s/${takenBack.token}`, `/s/${used.token}`, `/s/${expired.token}`, `/s/${"A".repeat(24)}`];
-    for (const path of ended) expect({ path, ...(await at(path)) }).toMatchObject({ path, status: 404, body: expect.stringContaining("Not found") });
+    const ended = { [`/p/${unlinked.token}/`]: "Not found", [`/p/${deleted.token}/`]: "Not found", [`/p/${replaced.token}/`]: "Not found", [`/p/${"A".repeat(24)}/`]: "Not found" };
+    for (const path of [`/s/${takenBack.token}`, `/s/${used.token}`, `/s/${expired.token}`, `/s/${"A".repeat(24)}`]) ended[path] = "找不到";
+    for (const [path, said] of Object.entries(ended)) expect({ path, ...(await at(path)) }).toMatchObject({ path, status: 404, body: expect.stringContaining(said) });
 
     host.register(ada);
     for (const [path, content] of Object.entries(open)) expect(await at(path)).toMatchObject({ status: 200, body: expect.stringContaining(content) });

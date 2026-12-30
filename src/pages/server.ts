@@ -130,7 +130,7 @@ export class PageRequests {
       return this.#file(request, response, found.bot, found.link, sub, query);
     }
     const secret = SECRET_PATH.exec(path);
-    if (secret) return this.#secret(request, response, secret[1]!, path);
+    if (secret) return this.#secret(request, response, secret[1]!, path, query);
     const desktop = DESKTOP_PATH.exec(path);
     if (desktop) return this.#desktop(request, response, desktop[1]!, desktop[2], query);
     const login = LOGIN_PATH.exec(path);
@@ -592,9 +592,11 @@ export class PageRequests {
     json(response, 200, { ok: true });
   }
 
-  async #secret(request: IncomingMessage, response: ServerResponse, token: string, path: string): Promise<void> {
+  async #secret(request: IncomingMessage, response: ServerResponse, token: string, path: string, query: string): Promise<void> {
     for (const [name, value] of Object.entries(SECRET_PAGE_HEADERS)) response.setHeader(name, value);
     const method = request.method ?? "GET";
+    // A sandboxed page sends its form from an opaque origin, so the browser leaves out the SameSite=Lax language cookie: https://html.spec.whatwg.org/multipage/browsers.html#sandboxed-origin-browsing-context-flag
+    const lang = pageLanguage(request, language(), new URLSearchParams(query).get("lang") ?? undefined);
     let found: { bot: BotPages; view: NonNullable<Awaited<ReturnType<BotPages["secretLink"]>>> } | undefined;
     for (const bot of this.#host.bots()) {
       const view = await bot.secretLink(token);
@@ -605,36 +607,36 @@ export class PageRequests {
     }
     if (!found) {
       const stopped = this.#notRunning("bot_secret_links", token);
-      if (!stopped) return html(response, 404, renderNotFound());
+      if (!stopped) return html(response, 404, renderNotFound(lang));
       if (method === "POST") return redirect(response, path.endsWith("/") ? "./" : token, 303);
       return notRunningPage(request, response, stopped, path);
     }
     const { bot, view } = found;
     if (method === "GET" || method === "HEAD") {
-      if (view.state === "used") return html(response, 410, renderSecretUsed());
-      if (view.state === "expired") return html(response, 410, renderSecretExpired());
-      return html(response, 200, renderSecretForm(view, bot.botName, { quickTunnel: this.#host.quickTunnel(), now: Date.now() }));
+      if (view.state === "used") return html(response, 410, renderSecretUsed(lang));
+      if (view.state === "expired") return html(response, 410, renderSecretExpired(lang));
+      return html(response, 200, renderSecretForm(view, bot.botName, { lang, quickTunnel: this.#host.quickTunnel(), now: Date.now() }));
     }
-    if (method !== "POST") return html(response, 405, renderNotFound());
+    if (method !== "POST") return html(response, 405, renderNotFound(lang));
     const body = await readBody(request);
-    if (!body) return html(response, 400, renderFailed(`The form is over ${MAX_BODY / 1024} KB.`), true);
+    if (!body) return html(response, 400, renderFailed(lang, { formOverKb: MAX_BODY / 1024 }), true);
     let result: Awaited<ReturnType<BotPages["submitSecret"]>>;
     try {
       result = await bot.submitSecret(token, new URLSearchParams(body.toString("utf8")));
     } catch (error) {
       this.#host.print("secret page failed", { link: view.id, error: error instanceof Error ? error.message : String(error) });
-      return html(response, 500, renderFailed("Pots could not save the values on its computer."));
+      return html(response, 500, renderFailed(lang, "not written"));
     }
-    if (result === "saved") return html(response, 200, renderSecretSaved(view, bot.botName));
-    if (result === "used") return html(response, 409, renderSecretUsed());
-    if (result === "expired") return html(response, 410, renderSecretExpired());
-    if (result === "missing") return html(response, 404, renderNotFound());
-    html(response, 400, renderSecretForm(view, bot.botName, { quickTunnel: this.#host.quickTunnel(), now: Date.now(), problem: result.problem }));
+    if (result === "saved") return html(response, 200, renderSecretSaved(lang, view, bot.botName));
+    if (result === "used") return html(response, 409, renderSecretUsed(lang));
+    if (result === "expired") return html(response, 410, renderSecretExpired(lang));
+    if (result === "missing") return html(response, 404, renderNotFound(lang));
+    html(response, 400, renderSecretForm(view, bot.botName, { lang, quickTunnel: this.#host.quickTunnel(), now: Date.now(), problem: result.problem }));
   }
 }
 
-function pageLanguage(request: IncomingMessage, fallback: Language): Language {
-  return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE));
+function pageLanguage(request: IncomingMessage, fallback: Language, shownIn?: string): Language {
+  return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE) ?? shownIn);
 }
 
 function notRunning(stopped: { name: string }) {

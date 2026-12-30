@@ -113,7 +113,8 @@ export interface SecretView {
   readonly state: "open" | "used" | "expired";
 }
 
-export type SecretResult = "saved" | "used" | "expired" | "missing" | { readonly problem: string };
+export type SecretProblem = "empty" | { readonly control: string };
+export type SecretResult = "saved" | "used" | "expired" | "missing" | { readonly problem: SecretProblem };
 
 export interface PageListing {
   pages: {
@@ -564,11 +565,11 @@ function validPerson(person: string | undefined): string | null {
   return person;
 }
 
-function valuesProblem(keys: readonly string[], form: URLSearchParams): string | undefined {
+function valuesProblem(keys: readonly string[], form: URLSearchParams): SecretProblem | undefined {
   for (const key of keys) {
     const value = form.get(key)?.trim();
-    if (!value) return "Fill in every value.";
-    if (/[\u0000-\u001f\u007f]/.test(value)) return `The value of ${key} has a line break or another control character; paste it again.`;
+    if (!value) return "empty";
+    if (/[\u0000-\u001f\u007f]/.test(value)) return { control: key };
   }
   return undefined;
 }

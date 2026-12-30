@@ -603,7 +603,7 @@ describe("the desktop page", () => {
     expect(pots).not.toContain("Pots&#39;s");
     expect(renderDesktopPage(view, "Ada", { lang: "en", quickTunnel: false, remote: "linux" })).toContain("<title>Ada&#39;s desktop</title>");
     const secret = { id: "S1", file: "slack.env", keys: ["SLACK_BOT_TOKEN"], text: "", expiresAt: 3_600_000, state: "open" as const };
-    expect(renderSecretForm(secret, "Pots", { quickTunnel: false, now: 0 })).toContain("in the secrets folder on Pots&#39; computer.");
+    expect(renderSecretForm(secret, "Pots", { lang: "en", quickTunnel: false, now: 0 })).toContain("in the secrets folder on Pots&#39; computer.");
     const headers = desktopHeaders(["pages.example.test", "bad host/x", undefined]);
     expect(headers["content-security-policy"]).toBe(
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://pages.example.test ws://pages.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",

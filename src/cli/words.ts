@@ -70,6 +70,7 @@ export interface Words {
   addedRunning: string;
   agyNoProvider: (provider: string) => string;
   nothingForLogin: string;
+  modelsUnread: (key: boolean, error: string) => string;
   trying: (model: string) => string;
   judgeFailed: (judge: string, error: string) => string;
   judgeOnly: (judges: string) => string;
@@ -218,6 +219,7 @@ const en: Words = {
   addedRunning: "Added. The gateway that runs loads it in a few seconds.",
   agyNoProvider: (provider) => `pi-agy is in settings.json now, but it gave no "${provider}" provider.`,
   nothingForLogin: "Signed in, but this login has no model or decision model that Pots can use.",
+  modelsUnread: (key, error) => `Pots saved the ${key ? "key" : "login"}, but could not read its models: ${error}`,
   trying: (model) => `Trying ${model}…`,
   judgeFailed: (judge, error) => `${judge} cannot be the decision model: ${error}`,
   judgeOnly: (judges) => `${judges} can be the decision model for group messages. Pots also needs a model to think with.`,
@@ -368,6 +370,7 @@ const zh: Words = {
   addedRunning: "加好了。运行中的网关几秒内会载入它。",
   agyNoProvider: (provider) => `pi-agy 已经写进 settings.json，但没有带来 "${provider}"。`,
   nothingForLogin: "已登录，但这个登录没有 Pots 能用的模型或决策模型。",
+  modelsUnread: (key, error) => `Pots 已保存这个${key ? "密钥" : "登录"}，但读不到它的模型：${error}`,
   trying: (model) => `正在试 ${model}…`,
   judgeFailed: (judge, error) => `${judge} 不能当决策模型：${error}`,
   judgeOnly: (judges) => `${judges} 可以当决策模型，判断群消息。Pots 还要一个模型来思考。`,
@@ -516,6 +519,7 @@ const pt: Words = {
   addedRunning: "Adicionado. O gateway em execução carrega o pi-agy em alguns segundos.",
   agyNoProvider: (provider) => `O pi-agy está no settings.json agora, mas não trouxe o provedor "${provider}".`,
   nothingForLogin: "Conectado, mas esta conta não tem modelo nem modelo de decisão que o Pots possa usar.",
+  modelsUnread: (key, error) => `O Pots salvou ${key ? "a chave" : "a conta"}, mas não conseguiu ler os modelos: ${error}`,
   trying: (model) => `Testando ${model}…`,
   judgeFailed: (judge, error) => `${judge} não pode ser o modelo de decisão: ${error}`,
   judgeOnly: (judges) => `${judges} pode ser o modelo de decisão das mensagens dos grupos. O Pots também precisa de um modelo para pensar.`,

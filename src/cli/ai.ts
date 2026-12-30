@@ -109,9 +109,10 @@ const signInTo = (models: Models, chosen: string, way: AuthType) =>
     }
     const error = yield* tryLogin(models, providerId, way);
     if (error !== undefined) return { failed: w.signInFailed(error) } satisfies Outcome;
-    const chat = yield* Effect.promise(() => models.getAvailable(providerId));
+    const unread = (error: unknown) => userError(w.modelsUnread(way === "api_key", shownProblem(error instanceof Error ? error.message : String(error))));
+    const chat = yield* Effect.tryPromise({ try: () => models.getAvailable(providerId), catch: unread });
     if (chat.length > 0) return { model: yield* chooseModel(models, chat, yield* Effect.promise(async () => (await piModels()).piDefaultModel(providerId))) } satisfies Outcome;
-    const judges = (yield* Effect.promise(() => models.getAvailableOfType("classifier", providerId))).map((model) => `${model.provider}/${model.id}`);
+    const judges = (yield* Effect.tryPromise({ try: () => models.getAvailableOfType("classifier", providerId), catch: unread })).map((model) => `${model.provider}/${model.id}`);
     if (judges.length === 0) return { failed: w.nothingForLogin } satisfies Outcome;
     yield* Console.log(w.trying(judges[0]!));
     const judgeError = yield* tryJudge(models, judges[0]!);

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserCommands, openBrowser, openWithFirst } from "../src/cli/ai.ts";
 import { openLink } from "../src/cli/page-link.ts";
 import { botPaths } from "../src/bot/definition.ts";
+import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
 const FAKE_MODEL = new URL("./support/fake-model.ts", import.meta.url).href;
@@ -14,22 +15,37 @@ const MODELS = new URL("../src/agent/models.ts", import.meta.url).href;
 const python = process.platform !== "win32" && spawnSync("python3", ["-c", "import pty"]).status === 0;
 
 const DRIVER = `
-import json, os, pty, select, sys, time, urllib.request
-steps = json.loads(sys.argv[1])
+import json, os, pty, re, select, sys, time, urllib.request
+steps, wait = json.loads(sys.argv[1]), float(sys.argv[2])
 pid, fd = pty.fork()
 if pid == 0:
-    os.execv(sys.argv[2], sys.argv[2:])
+    os.execv(sys.argv[3], sys.argv[3:])
 screen = b""
 mark = 0
-def read_until(text, seconds=20):
-    global screen
+ended = False
+typed = []
+def read_until(done, seconds):
+    global screen, ended
     end = time.time() + seconds
-    while text.encode() not in screen[mark:] and time.time() < end:
+    while not done() and not ended and time.time() < end:
         if select.select([fd], [], [], 0.1)[0]:
-            try: screen += os.read(fd, 65536)
-            except OSError: break
-for wait, action in steps:
-    read_until(wait)
+            try: chunk = os.read(fd, 65536)
+            except OSError: chunk = b""
+            screen += chunk
+            ended = not chunk
+    return done()
+def fail(number, what):
+    os.kill(pid, 9)
+    shown = re.sub(r"\\x1b\\[[0-9;?]*[A-Za-z]|\\r", "", screen.decode(errors="replace"))
+    for text in typed: shown = shown.replace(text, "<typed>")
+    sys.exit(f"Step {number} of {len(steps)} {what}. The screen ends with:\\n{shown[-800:]}")
+for number, step in enumerate(steps, 1):
+    if isinstance(step, str):
+        if not read_until(lambda: ended, wait): fail(number, f"waited {wait:g} s for the command to end")
+        continue
+    text, action = step
+    if not read_until(lambda: text.encode() in screen[mark:], wait):
+        fail(number, f"waited for {json.dumps(text, ensure_ascii=False)}, but " + ("the command ended" if ended else f"it did not come in {wait:g} s"))
     if action is None: continue
     time.sleep(0.3)
     mark = len(screen)
@@ -39,21 +55,23 @@ for wait, action in steps:
     elif isinstance(action, dict):
         with open(action["file"], "a") as f: f.write(action["line"] + "\\n")
     else:
+        echo = re.sub(r"\\x1b\\[[0-9;?]*[A-Za-z]|[\\x00-\\x1f\\x7f]", "", action)
+        if len(echo) > 1: typed.append(echo)
         os.write(fd, action.encode())
-read_until("never", 2)
-# The terminal closes a moment before the command can be reaped.
-end = time.time() + 2
-while not os.waitpid(pid, os.WNOHANG)[0]:
-    if time.time() > end:
-        os.kill(pid, 9)
-        break
-    time.sleep(0.05)
-else:
-    screen += b"\\n<<exited>>"
+read_until(lambda: False, 2)
+def reaped(seconds):
+    end = time.time() + seconds
+    while not os.waitpid(pid, os.WNOHANG)[0]:
+        if time.time() > end: return False
+        time.sleep(0.05)
+    return True
+if reaped(2): screen += b"\\n<<exited>>"
+else: os.kill(pid, 9)
 sys.stdout.write(screen.decode(errors="replace"))
 `;
 
-type Step = [wait: string, action: string | { file: string; line: string } | { get: string } | null];
+type Action = string | { file: string; line: string } | { get: string };
+type Step = [text: string, action: Action | null] | "the command ends";
 
 let home: string;
 
@@ -62,7 +80,8 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 const env = () => ({ ...process.env, POTS_HOME: join(home, "pots"), PI_CODING_AGENT_DIR: join(home, "pi"), BROWSER: "true", DISPLAY: "" });
 
 function inTerminal(args: string[], steps: Step[], more: Record<string, string> = {}): string {
-  const result = spawnSync("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, ...args], { env: { ...env(), ...more }, encoding: "utf8", timeout: 60_000 });
+  const result = spawnSync("python3", ["-c", DRIVER, JSON.stringify(steps), String(WAIT_MS / 1000), process.execPath, POTS, ...args], { env: { ...env(), ...more }, encoding: "utf8", timeout: TEST_MS });
+  if (result.status !== 0) throw new Error(result.stderr || `python3 ended with ${result.error ?? result.signal}`);
   return result.stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
 
@@ -150,7 +169,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["Which one?", "\r"],
         ["paste the final redirect URL", { get: "http://127.0.0.1:1455/auth/callback?error=access_denied" }],
         ["did not work", "\x03"],
-        ["<<the command ends>>", null],
+        "the command ends",
       ],
     );
     expect(screen).toMatch(/The sign-in did not work: ChatGPT authorization failed: access_denied\s+\? Which AI do you pay for\?/);
@@ -175,11 +194,11 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["Which server?", "\r"],
         ["base URL", "\x7f".repeat(40) + "http://127.0.0.1:9/v1\r"],
         ["API key", "\r"],
-        ["Model ID", "m\r"],
+        ["Type the model ID", "m\r"],
         ["context window", "\r"],
         ["Try again", "n"],
         ["It stays in", "\x03"],
-        ["<<the command ends>>", null],
+        "the command ends",
       ],
     );
     const file = JSON.parse(readFileSync(join(home, "pi", "models.json"), "utf8")) as { providers: Record<string, { baseUrl: string; models: { id: string }[] }> };
@@ -205,7 +224,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Which AI do you pay for?", "\r"],
           ["Which model should it think with?", "\r"],
           ["What is its name?", "\r"],
-          ["<<the command ends>>", null],
+          "the command ends",
         ],
       );
       expect(screen).toContain("Pots uses the account that you are logged in with");
@@ -231,7 +250,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       [
         ["Continue?", "y"],
         ["Which AI do you pay for?", "\x03"],
-        ["<<the command ends>>", null],
+        "the command ends",
       ],
       { ANTHROPIC_API_KEY: "sk-ant-not-a-real-key" },
     );
@@ -250,7 +269,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["用哪家的 AI？", "\r"],
           ["用哪个模型？", "\r"],
           ["叫它什么？", "\r"],
-          ["<<the command ends>>", null],
+          "the command ends",
         ],
         { LC_ALL: "zh_CN.UTF-8" },
       );
@@ -283,7 +302,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Which server?", "\r"],
           ["base URL", "\x7f".repeat(40) + `${server.url}\r`],
           ["API key", "\r"],
-          ["Model ID", "coworker\r"],
+          ["Type the model ID", "coworker\r"],
           ["context window", "\r"],
           ["What next?", DOWN.repeat(4)],
           ["What next?", "\r"],
@@ -294,7 +313,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["cannot be empty", "good-key\r"],
           ["Ready as a decision model", UP],
           ["Show the models you can use now, and stop", "\r"],
-          ["<<the command ends>>", null],
+          "the command ends",
         ],
       );
       expect(screen).not.toContain("already set up");
@@ -326,11 +345,11 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Which server?", "\r"],
           ["base URL", "\x7f".repeat(40) + `${server.url}\r`],
           ["API key", "sk-local-secret\r"],
-          ["Model ID", "coworker\r"],
+          ["Type the model ID", "coworker\r"],
           ["context window", "\r"],
           ["What next?", UP],
           ["Show the models you can use now, and stop", "\r"],
-          ["<<the command ends>>", null],
+          "the command ends",
         ],
       );
       expect(screen).toContain("Ready: local/coworker.");
@@ -361,7 +380,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["cannot be empty", "\x03"],
           ["Cancelled.", UP],
           ["Show the models you can use now, and stop", "\r"],
-          ["<<the command ends>>", null],
+          "the command ends",
         ],
       );
       expect(screen).toMatch(/Cancelled\.\s+\? What next\?/);
@@ -389,7 +408,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Enter TypeSafe API key", "wrong-key\r"],
           ["cannot be the decision model", UP],
           ["Show the models you can use now, and stop", "\r"],
-          ["<<the command ends>>", null],
+          "the command ends",
         ],
       );
       expect(screen).toMatch(/typesafe\/jev-latest cannot be the decision model: System One API error \(401\): .*Please check your API key.*\s+\? What next\?/);

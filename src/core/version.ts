@@ -11,5 +11,6 @@ const REPOSITORY = /^(?:git\+)?(https:\/\/github\.com\/[^/]+\/[^/]+?)(?:\.git)?$
 )?.[1];
 
 export function changelogAt(version: string): string | undefined {
-  return REPOSITORY && `${REPOSITORY}/blob/v${version}/CHANGELOG.md`;
+  const commit = /-next\.\d+\.g([0-9a-f]{7,40})$/.exec(version)?.[1];
+  return REPOSITORY && (commit ? `${REPOSITORY}/commits/${commit}` : `${REPOSITORY}/blob/v${version}/CHANGELOG.md`);
 }

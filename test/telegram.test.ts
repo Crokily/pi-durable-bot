@@ -10,7 +10,7 @@ import { unified } from "unified";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/telegram/index.ts";
-import type { ChannelAdapter, ChannelSink, ConnectionChange, Happening } from "../src/core/channel.ts";
+import type { ButtonPress, ChannelAdapter, ChannelSink, ConnectionChange, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, TOKEN, fakeTelegram, updates } from "./support/telegram.ts";
 import { trackPresses } from "./support/buttons.ts";
@@ -950,5 +950,77 @@ describe("typing", () => {
     expect(methods("sendRichMessage").at(-1)!.params).toMatchObject({ chat_id: "-100300", message_thread_id: 7 });
     await channel.working!.show("telegram:#-100300/7");
     expect(logged).toEqual(["telegram:#-100300/7"]);
+  });
+});
+
+describe("choices", () => {
+  const buttons = (...labels: string[]) => labels.map((text, index) => ({ text, callback_data: `once:choice:${index + 1}` }));
+  const notTaken = { ok: false as const, error_code: 400, description: "Bad Request: RICH_MESSAGE_UNSUPPORTED" };
+
+  it("puts the choices as buttons under the message, short ones in one row, also where the chat takes only a plain message", async () => {
+    await channel.start(sink());
+    const choices = ["发", "改一下", "不发"];
+    expect(channel.buttons!("telegram:#111", choices)).toBe(true);
+    await channel.send("telegram:#111", "发吗？", "s1", undefined, choices);
+    expect(methods("sendRichMessage")[0]!.params).toEqual({ chat_id: "111", rich_message: { markdown: "发吗？" }, reply_markup: { inline_keyboard: [buttons(...choices)] } });
+
+    const long = ["Ship it to production", "Wait for the review"];
+    const stacked = { inline_keyboard: buttons(...long).map((button) => [button]) };
+    telegram.script("sendRichMessage", notTaken);
+    await channel.send("telegram:#-100200", "**Ship** it?", "s2", undefined, long);
+    expect(methods("sendMessage")[0]!.params).toEqual({ chat_id: "-100200", text: "*Ship* it?", parse_mode: "MarkdownV2", reply_markup: stacked });
+
+    telegram.script("sendRichMessage", notTaken);
+    telegram.script("sendMessage", { ok: false, error_code: 400, description: "Bad Request: can't parse entities: Character '?' is reserved" });
+    await channel.send("telegram:#-100200", "**Ship** it?", "s3", undefined, long);
+    expect(methods("sendMessage")[2]!.params).toEqual({ chat_id: "-100200", text: "Ship it?", reply_markup: stacked });
+  });
+
+  it("gives Telegram's limit as the reason past 100 buttons or 10 KB of them, so the core lists them in the text", async () => {
+    await channel.start(sink());
+    const options = (count: number) => Array.from({ length: count }, (_, index) => `option ${index + 1}`);
+    expect(channel.buttons!("telegram:#111", options(100))).toBe(true);
+    expect(channel.buttons!("telegram:#111", options(101))).toBe("Telegram shows at most 100 buttons under a message");
+    expect(channel.buttons!("telegram:#111", ["好".repeat(3_000)])).toBe(true);
+    expect(channel.buttons!("telegram:#111", ["好".repeat(3_400), "不好"])).toMatch(/^Telegram takes at most 10 KB of buttons under a message, and these come to 10\.\d KB$/);
+  });
+
+  it("wakes on the first press with the choice's label, also when Telegram leaves the message out, marks the message with it, logs a later press without a wake, and keeps the whole text", async () => {
+    const sql = await openDatabase(":memory:");
+    try {
+      const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+      let inbox = Promise.resolve();
+      const take = (id: string, raw: unknown, once?: ButtonPress) => {
+        const taken = inbox.then(async () => {
+          const stored = await Effect.runPromise(log.addInbox("telegram", id, raw, once));
+          await Effect.runPromise(log.apply("telegram", id, await channel.translate(JSON.parse(JSON.stringify(raw)))));
+          return stored?.first ? ("first" as const) : undefined;
+        });
+        inbox = taken.then(() => {}, () => {});
+        return taken;
+      };
+      await channel.start({ ...sink(), receive: take, store: async (id, raw) => void (await take(id, raw)), logged: (message, only) => Effect.runPromise(log.raws(message, only)) });
+
+      const text = "Deploy v2 to production?\n\nIt has the login fix.";
+      const sent = await channel.send("telegram:#111", text, "s1", undefined, ["Ship", "Wait"]);
+      await take("sent:s1", sent.raw);
+      const message = (sent.raw as { sent: { message_id: number; chat: object; date: number; reply_markup: object } }).sent;
+      const mark = { inline_keyboard: [[{ text: "✓ Wait — Alice Smith", style: "primary", disabled: {} }]] };
+      telegram.script("editMessageReplyMarkup", { ok: true, result: { ...message, edit_date: message.date + 60, reply_markup: mark } });
+      const alice = { id: 111, is_bot: false, first_name: "Alice", last_name: "Smith" };
+      const press = (update_id: number, data: string, on: object) => ({ update_id, callback_query: { id: `cb-${update_id}`, from: alice, message: on, chat_instance: "1", data } });
+      const inaccessible = { chat: { id: 111, first_name: "Alice", type: "private" }, message_id: message.message_id, date: 0 };
+      telegram.push(press(1100, "once:choice:2", inaccessible), press(1101, "once:choice:1", message));
+
+      await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(2));
+      await vi.waitFor(async () => expect(await sql.all("SELECT text, edited_at FROM gw_messages WHERE address = ?", sent.message)).toEqual([{ text, edited_at: (message.date + 60) * 1000 }]));
+      expect(methods("editMessageReplyMarkup").map((call) => call.params)).toEqual([{ chat_id: 111, message_id: message.message_id, reply_markup: mark }]);
+      expect(await sql.all("SELECT inbox_event, message, person, text, wake FROM gw_events WHERE kind = 'interaction' ORDER BY id")).toEqual([
+        { inbox_event: "update:1100", message: sent.message, person: "telegram:@111", text: 'clicked button "Wait" (callback_data choice:2)', wake: null },
+        { inbox_event: "update:1101", message: sent.message, person: "telegram:@111", text: 'clicked button "Ship" (callback_data choice:1)', wake: "log" },
+      ]);
+    } finally {
+      await sql.close();
+    }
   });
 });

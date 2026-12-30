@@ -614,6 +614,18 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     }
   });
 
+  it("tries a key with $ or ! with the provider as it was typed, and stores it so pi reads back the same key", async () => {
+    const typed = "sk-pay$day!x";
+    const complete = f.models.completeSimple.bind(f.models);
+    f.models.completeSimple = async (model, context, options) =>
+      options?.apiKey === undefined || options.apiKey === typed
+        ? complete(model, context, options)
+        : fauxAssistantMessage("", { stopReason: "error", errorMessage: '401 {"error":{"message":"Incorrect API key provided"}}' });
+    const { path, cookie } = await started(f);
+    expect((await signInKey(path, cookie, typed)).outcomes!.at(-1)).toMatchObject({ ok: true, provider: "fake-key" });
+    expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe(typed);
+  });
+
   it("never saves a key the provider refuses, leaves the login before it as it was, says so, and wakes nobody", async () => {
     const { path, cookie } = await started(f);
     const auth = join(f.dir, "auth.json");

@@ -62,6 +62,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       piece.repeats = true;
     }
     message.free = undefined;
+    atOnce.delete(message.id);
     speech = { is: "holds", at: speech.at, from, since: t, heard };
   };
 
@@ -111,7 +112,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       if (!message) return;
       const hurries = atOnce.has(message.id);
       if (speech.is === "says") {
-        if (!hurries && spokenInto(room)) return hold(t);
+        if (spokenInto(room)) return hold(t);
         if (speech.began !== undefined) return;
         sayNext(t);
         if (speech.began === undefined && (message.broken !== undefined || t - speech.waits > late)) stop(t, "voice", message.id);
@@ -123,7 +124,9 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
         if (t - speech.since < wordless) return;
       }
       message.free ??= t;
-      if (!hurries && (t - spoke(room) < gap || (held && room.writes))) {
+      const pause = t - spoke(room);
+      if (hurries && pause < breath) return;
+      if (!hurries && (pause < gap || (held && room.writes))) {
         if (t - message.free <= patience || message.told) return;
         message.told = true;
         return emit({ e: "waits", id: message.id, seconds: Math.round((t - message.free) / 1000), ...(held ? { said: speech.heard } : {}) });
@@ -155,7 +158,8 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       const message = messages.find((each) => each.id === id);
       if (message) message.broken = why;
     },
-    // These are said now, and nobody's voice or words hold them: the bot asked for it.
+    // These begin in the next gap between words, without waiting for a pause or for Pots: the bot asked for it. Who
+    // speaks into them holds them as anything else.
     hurry: (ids) => ids.forEach((id) => atOnce.add(id)),
     // Words of someone went out to Pots.
     gave: (words, t) => {

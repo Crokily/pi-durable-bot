@@ -30,8 +30,11 @@ on:
 permissions:
   contents: read
 
+# One run waits per group, and a newer one takes its place: a run of ci.yml that publishes nothing gets a group of its own.
 concurrency:
-  group: release-${{ github.event_name == 'workflow_run' && 'next' || inputs.tag || github.ref_name }}
+  group: >-
+    release-${{ github.event_name == 'workflow_run' && (github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.conclusion == 'success' && 'next' || github.run_id) || inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -252,9 +255,22 @@ jobs:
           # and npm's provenance would name that commit: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
           provenance=true
           [ "$GITHUB_SHA" = "$COMMIT" ] || { provenance=false; echo "This run's commit is $GITHUB_SHA, not $COMMIT: no provenance."; }
-          tag=latest
-          [[ "$VERSION" != *-* ]] || tag=next
-          NPM_CONFIG_PROVENANCE=$provenance npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --ignore-scripts --tag "$tag"
+          # Without --tag, npm refuses a version below the one on latest. next only moves forward too, also when this job runs
+          # again after a newer build went out: https://github.com/npm/cli/blob/v11.21.3/lib/commands/publish.js#L176-L187
+          if [[ "$VERSION" == *-* ]]; then
+            code=$(curl -sS -o "$RUNNER_TEMP/next.json" -w '%{http_code}' --max-time 30 https://registry.npmjs.org/pi-durable-bot/next)
+            case "$code" in
+              200) NEXT=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/next.json") ;;
+              404) NEXT= ;;
+              *) echo "npm answered HTTP $code for the next tag. Run this job again."; exit 1 ;;
+            esac
+            if [ -n "$NEXT" ] && ! SEMVER="$(npm root --global)/npm/node_modules/semver" node -e 'process.exit(require(process.env.SEMVER).gt(process.argv[1], process.argv[2]) ? 0 : 1)' "$VERSION" "$NEXT"; then
+              echo "npm's next is $NEXT, not older than $VERSION: nothing is published."; exit 1
+            fi
+            NPM_CONFIG_PROVENANCE=$provenance npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --ignore-scripts --tag next
+          else
+            NPM_CONFIG_PROVENANCE=$provenance npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --ignore-scripts
+          fi
 
   release:
     needs: publish

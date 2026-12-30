@@ -87,7 +87,8 @@ export const update = (installed: Installed, asked?: string) =>
       const { ok } = npm(["install", "--global", "--prefix", stage, "--globalconfig", globalConfig, "--cache", join(stage, "cache"), "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
       const now = () => pots(["--version"]).out.replace(/^pots v/, "");
       const meanwhile = now();
-      if (ok && meanwhile !== target && (asked || !isNewer(meanwhile, target))) place([stage], true);
+      const moved = SEMVER.test(meanwhile) && distTagOf(meanwhile) !== distTagOf(version);
+      if (ok && meanwhile !== target && (asked || (!isNewer(meanwhile, target) && !moved))) place([stage], true);
       else rmSync(stage, { recursive: true, force: true });
       const left = now();
       if (left !== target) {

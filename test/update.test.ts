@@ -203,6 +203,17 @@ describe("pots update", () => {
     expect(disk).toBe("0.9.13");
   });
 
+  it("does not undo a move to the stable version that another update made while it worked", async () => {
+    disk = gateway = "0.9.13-next.42.gabcdef2";
+    next = "0.9.13-next.43.gabcdef3";
+    npmInstall = () => {
+      disk = "0.9.12";
+      return true;
+    };
+    expect(await potsUpdate()).toMatch(/^failed: Pots 0\.9\.13-next\.43\.gabcdef3 was not installed.*Pots 0\.9\.12 is installed/);
+    expect(disk).toBe("0.9.12");
+  });
+
   it("names the install line when no Pots runs any more", async () => {
     npmInstall = () => {
       disk = undefined;

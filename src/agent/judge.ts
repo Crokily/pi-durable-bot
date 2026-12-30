@@ -281,7 +281,15 @@ function judgeState(input: JudgeInput, imageNumbers: ReadonlyMap<number, number>
     now: input.now,
     place: { ...input.place },
     place_view: input.placeView.map(item),
-    ...(input.threadPane ? { thread_pane: { first_message: item(input.threadPane.firstMessage), replies: input.threadPane.replies.map(item) } } : {}),
+    ...(input.threadPane
+      ? {
+          thread_pane: {
+            first_message: item(input.threadPane.firstMessage),
+            ...(input.threadPane.earlierRepliesNotShown ? { earlier_replies_not_shown: input.threadPane.earlierRepliesNotShown } : {}),
+            replies: input.threadPane.replies.map(item),
+          },
+        }
+      : {}),
     new_events: input.events.map((event) => ({ ...event })),
   };
 }

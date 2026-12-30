@@ -1063,17 +1063,17 @@ describe("Feishu channel: sending", () => {
     fake.route("POST", "/im/v1/messages", never);
     fake.route("GET", "/im/v1/chats", never);
     await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-h")).rejects.toThrow(
-      /^Feishu POST \/im\/v1\/messages: no answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/,
+      /^Feishu did not answer POST \/im\/v1\/messages within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/,
     );
     expect(fake.requested("POST", "/im/v1/messages")).toHaveLength(1);
-    await expect(channel.call!("GET /im/v1/chats", {})).rejects.toThrow(/^Feishu GET \/im\/v1\/chats: no answer within 1 s$/);
+    await expect(channel.call!("GET /im/v1/chats", {})).rejects.toThrow(/^Feishu did not answer GET \/im\/v1\/chats within 1 s$/);
   });
 
   it("says a message may have gone through when Feishu's answer stops halfway", async () => {
     const fake = await fakeFeishu();
     const { channel } = await connect({ fake, requestMs: 300 });
     fake.route("POST", "/im/v1/messages", () => new Stall('{"code":0,"data":{"message_id":"om_'));
-    await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-p")).rejects.toThrow(/no answer within 1 s; it may have gone through/);
+    await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-p")).rejects.toThrow(/did not answer POST \/im\/v1\/messages within 1 s; it may have gone through/);
     expect(fake.requested("POST", "/im/v1/messages")).toHaveLength(1);
   });
 
@@ -1081,7 +1081,7 @@ describe("Feishu channel: sending", () => {
     const fake = await fakeFeishu();
     const { channel } = await connect({ fake, requestMs: 300 });
     fake.route("POST", "/im/v1/messages", () => new Reply(429, { code: 230020, msg: "send rate limit" }, { "x-ogw-ratelimit-reset": "5" }));
-    await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-r")).rejects.toThrow(/^Feishu POST \/im\/v1\/messages: no answer within 1 s$/);
+    await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-r")).rejects.toThrow(/^Feishu did not answer POST \/im\/v1\/messages within 1 s$/);
   });
 
   it("says that a send surely did not go out when Feishu refused it or was not there, and not after a server error", async () => {
@@ -1290,7 +1290,7 @@ describe("Feishu channel: sending", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => (String(url).endsWith("/bot/v3/info") ? Promise.reject(cut) : fetch(url, init)));
     cleanup.push(async () => void vi.restoreAllMocks());
     const error = await connect().catch((caught: unknown) => caught);
-    expect(String(error)).toBe("Error: Feishu GET /bot/v3/info: Error: read ECONNRESET");
+    expect(String(error)).toBe("Error: Feishu did not answer GET /bot/v3/info: Error: read ECONNRESET");
     expect(noAnswer(error)).toBe(true);
   });
 });

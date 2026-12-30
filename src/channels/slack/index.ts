@@ -25,13 +25,13 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, nestedOf, NotSent } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { download } from "../../core/request.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
-import { GatewaySlackAdapter, keepEmphasis, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
+import { asPost, GatewaySlackAdapter, keepEmphasis, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
 type Raw =
   | { source: "socket"; envelope: { type?: string; event_id?: string; event_time?: number; event?: SlackRawEvent } }
@@ -980,8 +980,10 @@ class SlackChannel implements ChannelAdapter {
     }
     const posted = method === "chat.postMessage" ? args.channel : method === "files.uploadV2" ? args.channel_id : undefined;
     if (typeof posted === "string" && /^[CDG][A-Z0-9]+$/.test(posted)) await this.#sink?.sending(this.place(posted));
-    if (typeof helper === "function") return helper.call(owner, args);
-    return client.apiCall(method, args);
+    const sent = { left: false };
+    return asPost(sent, () => (typeof helper === "function" ? helper.call(owner, args) : client.apiCall(method, args))).catch((error: unknown) => {
+      throw sent.left && mayHaveGone(error) ? Unclear.from(slackError(error)) : error;
+    });
   }
 }
 
@@ -996,6 +998,11 @@ function slackError(error: unknown): Error {
 
 function connectFailed(error: unknown): never {
   throw new Error(slackError(error).message, { cause: (error as { original?: unknown }).original ?? error });
+}
+
+function mayHaveGone(error: unknown): boolean {
+  const { code } = error as { code?: string };
+  return code === ErrorCode.RequestError || code === ErrorCode.HTTPError || (code === ErrorCode.PlatformError && !refusedBySlack(error));
 }
 
 /** With internal_error and fatal_error, "It's possible some aspect of the operation succeeded": https://docs.slack.dev/reference/methods/chat.postMessage#errors */

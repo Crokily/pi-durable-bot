@@ -97,7 +97,7 @@ class PhotonChannel extends Addresses implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     this.#stopping = new AbortController();
     this.#sink = sink;
-    const photon = new Photon({ api: this.#api, project: this.#project, key: keyIn(this.#secrets), stopping: this.#stopping.signal });
+    const photon = new Photon({ api: this.#api, project: this.#project, key: keyIn(this.#secrets), stopping: this.#stopping.signal, channel: this.id });
     this.#photon = photon;
     await photon.get("");
     await photon.listen({

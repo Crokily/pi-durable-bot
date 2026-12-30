@@ -8,7 +8,7 @@ import { NegotiateError } from "@microsoft/teams.apps";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, TeamsChannel, type TeamsEndpoints } from "../src/channels/teams/index.ts";
 import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
-import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, ConnectionChange, Happening } from "../src/core/channel.ts";
+import { type ChannelHttp, type ChannelRequest, type ChannelResponse, type ChannelSink, type ConnectionChange, type Happening, MAY_HAVE_BEEN_SENT } from "../src/core/channel.ts";
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 import { trackPresses } from "./support/buttons.ts";
 import { WAIT_MS } from "./support/limits.ts";
@@ -680,7 +680,7 @@ describe("Teams: sending", () => {
     const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
     const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
     for (const [answer, said] of [
-      [NO_ANSWER, /^Error: Teams did not answer: .*; it may have gone through \(a message may have been sent\), so it was not sent again$/],
+      [NO_ANSWER, /^Error: Teams did not answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/],
       [DROPPED, /^Error: Teams did not answer: .*; it may have gone through \(a message may have been sent\), so it was not sent again$/],
       [new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }), /^Error: Teams answered 503: ServiceUnavailable: busy; it may have gone through \(a message may have been sent\), so it was not sent again$/],
     ] as const) {
@@ -693,6 +693,34 @@ describe("Teams: sending", () => {
     let tries = 0;
     fake.route("PUT", "/teams/v3/conversations/.*/reactions/.*", () => (++tries < 2 ? NO_ANSWER : undefined));
     await channel.react(`teams:#${CHAT}/1731800000005`, "👍", false);
+    expect(tries).toBe(2);
+  });
+
+  it("posts a message from call once when Teams may have taken it, says that it may have gone through, and tries other calls again", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
+    const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
+    for (const answer of [NO_ANSWER, DROPPED, new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } })]) {
+      const before = posts();
+      fake.route("POST", "/teams/v3/conversations/.*/activities", () => answer);
+      await expect(channel.call(`POST /v3/conversations/${CHAT}/activities`, { type: "message", text: "hi" })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(posts()).toBe(before + 1);
+    }
+    for (const [method, route, params] of [
+      ["POST /v3/conversations", "/teams/v3/conversations", { isGroup: true, channelData: { channel: { id: CHANNEL } }, activity: { type: "message", text: "hi" } }],
+      [`graph:POST /chats/${CHAT}/messages`, "/graph/v1.0/chats/.*/messages", { body: { content: "hi" } }],
+      [`graph:POST /teams/${TEAM.aadGroupId}/channels/${CHANNEL}/messages/1731800000001/replies`, "/graph/v1.0/teams/.*/replies", { body: { content: "hi" } }],
+    ] as const) {
+      fake.route("POST", route, () => new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }));
+      await expect(channel.call(method, params)).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(fake.requested("POST", route)).toHaveLength(1);
+    }
+    let tries = 0;
+    fake.route("POST", "/teams/v3/conversations/.*/activities", () => (++tries < 2 ? new Reply(429, { error: { code: "TooManyRequests", message: "slow down" } }, { "retry-after": "0" }) : { id: "1731800000300" }));
+    expect(await channel.call(`POST /v3/conversations/${CHAT}/activities`, { type: "message", text: "hi" })).toEqual({ id: "1731800000300" });
+    expect(tries).toBe(2);
+    tries = 0;
+    fake.route("PUT", "/teams/v3/conversations/.*/activities/.*", () => (++tries < 2 ? NO_ANSWER : { id: "1731800000005" }));
+    await channel.call(`PUT /v3/conversations/${CHAT}/activities/1731800000005`, { type: "message", text: "hi, changed" });
     expect(tries).toBe(2);
   });
 
@@ -1059,7 +1087,7 @@ describe("Teams: backfill", () => {
     const { channel, fake } = await connect({ endpoints: { token: () => new Promise<string>(() => {}), timeouts: { request: 200, retry: 500 } } });
     fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
     const started = Date.now();
-    await expect(channel.send(`teams:#${CHAT}`, "hi", "s1")).rejects.toThrow(/Teams did not answer: .*timeout.*gave up/);
+    await expect(channel.send(`teams:#${CHAT}`, "hi", "s1")).rejects.toThrow(/^Teams did not answer within 1 s; tried for \d+ s, then gave up$/);
     expect(Date.now() - started).toBeLessThan(3000);
     expect(fake.requests).toEqual([]);
   });
@@ -1113,7 +1141,7 @@ describe("Teams: backfill", () => {
     const already = gettings.length;
     const tries = [channel.send(`teams:#${CHAT}`, "one", "s1"), channel.send(`teams:#${CHAT}`, "two", "s2"), channel.call("graph:GET /me", {})];
     const ended = await Promise.allSettled(tries);
-    expect(ended.map((each) => each.status === "rejected" && /did not answer: .*gave up/.test(String(each.reason)))).toEqual([true, true, true]);
+    expect(ended.map((each) => each.status === "rejected" && /did not answer within 1 s; tried for \d+ s, then gave up$/.test(String(each.reason)))).toEqual([true, true, true]);
     const started = gettings.slice(already);
     expect(started.map((each) => each.scope.includes("graph") ? "graph" : "bot").sort()).toEqual(["bot", "graph"]);
     await channel.stop();

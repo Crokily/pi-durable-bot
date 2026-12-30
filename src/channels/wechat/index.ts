@@ -7,7 +7,8 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, type WorkingSign } from "../../core/channel.ts";
 import { expandHome, writeState } from "../../core/env-file.ts";
-import { download, either, request, within } from "../../core/request.ts";
+import { download, request, within } from "../../core/request.ts";
+import { ask } from "../ask.ts";
 import { VERSION } from "../../core/version.ts";
 
 /*
@@ -565,9 +566,8 @@ class WeChatChannel implements ChannelAdapter {
   async #post(path: string, body: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
     if (!this.#token || !this.#base) throw new NotSent(`channel ${this.id} is not started`);
     if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new NotSent(loginEndedText(this.#secrets));
-    let response: Response;
-    try {
-      response = await request(`${this.#base}/ilink/bot/${path}`, {
+    return ask({ platform: "WeChat", what: path, changes: !path.startsWith("get"), ms: options.timeoutMs ?? API_MS, channel: this.id, signal: options.signal }, async ({ send, unclear }) => {
+      const response = await send(`${this.#base}/ilink/bot/${path}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -578,16 +578,15 @@ class WeChatChannel implements ChannelAdapter {
           "iLink-App-ClientVersion": CLIENT_VERSION,
         },
         body: JSON.stringify({ ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: BOT_AGENT } }),
-        signal: either(within(options.timeoutMs ?? API_MS), options.signal),
       });
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      throw new Error(`WeChat ${path}: ${String((error as { cause?: unknown }).cause ?? error)}`, { cause: error });
-    }
-    const text = await response.text();
-    if (!response.ok) throw new (response.status >= 400 && response.status < 500 ? NotSent : Error)(`WeChat ${path}: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ""}`);
-    if (!text.trim()) throw new Error(`WeChat ${path}: an empty answer`);
-    return JSON.parse(text.replace(/"(message_id|msg_id|svr_id)"(\s*:\s*)(-?\d+)/g, '"$1"$2"$3"'));
+      const text = await response.text();
+      if (!response.ok) {
+        const error = new NotSent(`WeChat ${path}: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ""}`);
+        throw response.status >= 400 && response.status < 500 ? error : unclear(error);
+      }
+      if (!text.trim()) throw unclear(new NotSent(`WeChat ${path}: an empty answer`));
+      return JSON.parse(text.replace(/"(message_id|msg_id|svr_id)"(\s*:\s*)(-?\d+)/g, '"$1"$2"$3"'));
+    });
   }
 }
 

@@ -80,6 +80,7 @@ Not sure? Take the Mac or the PC. A Linux computer with a desktop works too, wit
 - To install programs by itself, your bot needs your **Yes** once, in a Windows prompt on the PC's screen. Do it while you sit at the PC: ask your bot, "Set up pots admin."
 - With that Yes and your Windows PIN, your bot can also work while the PC is locked: it unlocks it, does the job and locks it again. You type the PIN on a one-time page, so it stays out of the chat.
 - After a restart, such as after a Windows update, sign in to the same Windows account. Then Pots starts by itself.
+- If you play games on the PC, you can tell your bot: "Set `taskPriority` to 7 in Pots' settings.json, so that Pots stays behind my games." Its commands and updates are slower then.
 
 ## A rented server (VPS)
 

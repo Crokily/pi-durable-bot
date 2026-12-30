@@ -1,5 +1,6 @@
 import type { Language } from "../core/language.ts";
-import { endedPage, escape, fill, type PageOptions, shell } from "./setup-page.ts";
+import { escape } from "./html.ts";
+import { endedPage, fill, type PageOptions, shell } from "./setup-page.ts";
 import { CHAT_LIMITS } from "./chat.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 

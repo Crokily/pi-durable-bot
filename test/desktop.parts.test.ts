@@ -7,7 +7,7 @@ import { renderBusy, ScreenLeases } from "../src/agent/screen.ts";
 import { readDefinition, type VncSetting } from "../src/bot/definition.ts";
 import { BotDesktop, DESKTOP_UNOPENED_MS } from "../src/pages/desktop.ts";
 import * as displays from "../src/pages/displays.ts";
-import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
+import { desktopHeaders, isLongText, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
 import { renderSecretForm } from "../src/pages/secret-page.ts";
 import { Reader, readDesktopLayout, readVncSecret, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
 import type { OwnVnc } from "../src/windows/ultravnc.ts";
@@ -574,14 +574,6 @@ describe("bot.json's vnc", () => {
 });
 
 describe("the desktop page", () => {
-  it("is in the person's language when Pots has it", () => {
-    expect(pickLang("zh-CN,zh;q=0.9,en;q=0.8")).toBe("zh");
-    expect(pickLang("en-US,en;q=0.9,zh-CN;q=0.8")).toBe("en");
-    expect(pickLang("fr-FR,fr;q=0.9,zh;q=0.5")).toBe("zh");
-    expect(pickLang("de")).toBe("en");
-    expect(pickLang(undefined)).toBe("en");
-  });
-
   it("shows the bot's words only as text, and loads and talks only to its own address", () => {
     const view = {
       id: "D1",

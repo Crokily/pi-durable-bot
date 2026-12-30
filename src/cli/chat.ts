@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
 import { Console, Effect, Option } from "effect";
-import { Command, Flag, Prompt } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import { type RawStatus, type StatusFacts, statusFacts } from "../bot/status-facts.ts";
 import { type DmLine as Line, TerminalDm } from "../channels/terminal/dm.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
 import { SECRETS_DIR } from "../core/home.ts";
 import type { Handover } from "../gateway/log.ts";
 import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } from "./control.ts";
-import { onceDownloaded, openLink, qrCode } from "./page-link.ts";
+import { offerLan, onceDownloaded, openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
 const dim = (text: string) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[0m` : text);
@@ -273,15 +273,13 @@ const chatPage = (id: string, here: boolean) =>
       return yield* Console.log(`${w.openingChat}\n${w.ifNotOpened(made.url)}`);
     }
     const addresses = yield* gatewayCall("GET", "/setup/address");
-    const facts = addresses.ok ? (addresses.result as { via?: string; address?: string }) : {};
+    const facts = addresses.ok ? (addresses.result as { via?: string; address?: string; lan?: string }) : {};
     if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
     const answer = yield* onceDownloaded(controlAnswer(id, "POST", "/page/chat", { local: false }));
     let made: { url: string; via: string };
     if (answer.ok) made = answer.result as typeof made;
     else {
-      if (answer.code !== "address") return yield* Effect.fail(userError(answer.error));
-      yield* Console.log(w.linkFailed(answer.error));
-      if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(userError(answer.error));
+      if (answer.code !== "address" || !(yield* offerLan(facts.lan, answer.error))) return yield* Effect.fail(userError(answer.error));
       made = (yield* control(id, "POST", "/page/chat", { lan: true })) as typeof made;
     }
     if (made.via === "quick-tunnel") yield* Console.log(w.tunnelChatNote);

@@ -204,11 +204,13 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Continue?", "y"],
           ["Which AI do you pay for?", "\r"],
           ["Which model should it think with?", "\r"],
-          ["What is its name?", "\r"],
+          ["What is its name?", "\x7f".repeat(4) + "   \r"],
+          ["Give it a name.", "\x7f".repeat(3) + "Pots\r"],
           ["<<the command ends>>", null],
         ],
       );
       expect(screen).toContain("Pots uses the account that you are logged in with");
+      expect(screen).toMatch(/What is its name\? › {4}\s+› Give it a name\./);
       expect(screen).toMatch(/1 {2}Connect an AI\s+\? Which AI do you pay for\? ›\s+❯ fake \(already set up\)/);
       expect(screen).toMatch(/✔ Which AI do you pay for\? …\s+fake \(already set up\)/);
       expect(screen).toMatch(/2 {2}Give it a name\s+\? What is its name\?/);
@@ -495,6 +497,68 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       expect(end).not.toContain("working");
     } finally {
       server.kill();
+    }
+  });
+
+  it("chat --link offers a link on the local network only when there is one, and answers in the computer's language", async () => {
+    home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    const pots = join(home, "pots");
+    const bot = join(pots, "bots", "pal");
+    mkdirSync(bot, { recursive: true });
+    writeFileSync(join(bot, "bot.json"), "{}");
+    const gateway = async (lan?: string) => {
+      const script = join(home, "pots.mjs");
+      writeFileSync(
+        script,
+        `import { createServer } from "node:http";
+const answer = (request, body) => {
+  if (request.url === "/setup/address") return { ok: true, result: { via: "quick-tunnel", address: "https://made.trycloudflare.com"${lan ? `, lan: ${JSON.stringify(lan)}` : ""} } };
+  if (JSON.parse(body).lan) return { ok: true, result: { url: "http://${lan ?? "nowhere"}:7000/c/token/", via: "lan" } };
+  return { ok: false, error: "the Quick Tunnel did not start", code: "address" };
+};
+let listening = 0;
+for (const socket of ${JSON.stringify([join(pots, "gateway.sock"), botPaths(bot).socket])}) {
+  createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk)).on("end", () => response.end(JSON.stringify(answer(request, body || "{}"))));
+  }).listen(socket, () => ++listening === 2 && console.log("listening"));
+}
+`,
+      );
+      for (const socket of [join(pots, "gateway.sock"), botPaths(bot).socket]) rmSync(socket, { force: true });
+      const server = spawn(process.execPath, [script, "start"], { stdio: ["ignore", "pipe", "inherit"] });
+      await new Promise((resolve, reject) => {
+        server.stdout.once("data", resolve);
+        server.once("exit", () => reject(new Error("the fake gateway did not start")));
+      });
+      writeFileSync(join(pots, "gateway.pid"), `${server.pid}\n`);
+      return server;
+    };
+
+    const without = await gateway();
+    try {
+      const screen = inTerminal(["chat", "--link"], [["<<the command ends>>", null]], { LC_ALL: "en_US.UTF-8" });
+      expect(screen).toContain("ERROR\r\n  the Quick Tunnel did not start");
+      expect(screen).not.toContain("Use a link on this network instead");
+    } finally {
+      without.kill();
+    }
+
+    const withLan = await gateway("192.168.1.5");
+    try {
+      const screen = inTerminal(
+        ["chat", "--link"],
+        [
+          ["改用这个网络里的链接吗？", "y"],
+          ["<<the command ends>>", null],
+        ],
+        { LC_ALL: "zh_CN.UTF-8" },
+      );
+      expect(screen).toContain("Pots 没法生成给其他设备用的链接：the Quick Tunnel did not start");
+      expect(screen).toMatch(/改用这个网络里的链接吗？（普通 HTTP，只在你信任的网络里用） … 是/);
+      expect(screen).toContain("  http://192.168.1.5:7000/c/token/");
+    } finally {
+      withLan.kill();
     }
   });
 });

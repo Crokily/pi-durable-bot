@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { dmTimes, TerminalDm } from "../src/channels/terminal/dm.ts";
 import { createChannel } from "../src/channels/test/index.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
@@ -106,6 +106,24 @@ describe("the terminal DM", () => {
     await channel.stop();
     expect(received).toEqual(["first", "second"]);
     expect(logged).toEqual(["a line of platform.jsonl is not a record; skipped"]);
+  });
+
+  it("gives the bot every message after a line a crash cut in the middle of a Chinese character, as the page shows them", async () => {
+    const dir = temp();
+    const dm = new TerminalDm(dir, "mia");
+    appendFileSync(dm.file, Buffer.from('{"id":"m-torn","type":"message","place":"dm-mia","person":"mia","text":"字').subarray(0, -2));
+    dm.say("read with the cut line");
+    const received: string[] = [];
+    const logged: string[] = [];
+    const sink = { firstStart: false, receive: async (_: string, raw: { text?: string }) => void received.push(raw.text ?? ""), log: (event: string) => void logged.push(event) } as unknown as ChannelSink;
+    const channel = createChannel({ id: "terminal", type: "test", dir, me: "bot" }, { botDir: dir, botName: "Ada" } as never);
+    await channel.start(sink);
+    dm.say("read after it");
+    await vi.waitUntil(() => received.length + logged.length >= 3);
+    await channel.stop();
+    expect(received).toEqual(["read with the cut line", "read after it"]);
+    expect(logged).toEqual(["a line of platform.jsonl is not a record; skipped"]);
+    expect(new TerminalDm(dir, "mia").read().lines.map((line) => line.text)).toEqual(["read with the cut line", "read after it"]);
   });
 
   it("knows a message as it is now: its edits, its reactions as emoji, and that it was deleted", () => {

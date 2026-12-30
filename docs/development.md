@@ -129,11 +129,13 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 
 ## Releases
 
-A release starts from a commit of main whose CI run after the merge passed: all tests and the real installs on the three systems. Main keeps taking pull requests while the release goes out.
+A stable version goes out from a commit of main whose experimental build (below) has run for a while without trouble. The version of an experimental build ends in its commit, such as `.gea7cc93`. Main keeps taking pull requests while the release goes out.
 
-1. Check out that commit: `git switch --detach <commit>`. `gh run list --workflow ci.yml --branch main --event push` shows main's runs. A merge whose run a newer merge took the place of has none: run everything on it with `mode=full` (above), from a branch at it.
+1. Check out that commit: `git switch --detach <commit>`. Its CI run after the merge passed all tests and the real installs on the three systems, and `release.yml` checks that run again. A merge whose run a newer merge took the place of has neither that run nor an experimental build, so it does not go out. `mode=full` (above) on a branch at it tests it, but makes no experimental build. Only 0.9.17 may go out from such a commit, `30db2860`: it was chosen before the experimental builds began.
 2. Add the new version's section to [CHANGELOG.md](../CHANGELOG.md): `## 0.3.0 (2026-10-29)`, then what was added, changed and fixed, in words a user understands. Commit it.
 3. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
 4. Merge the tag into main as it is on GitHub, and push both together: `git fetch origin main && git switch --detach FETCH_HEAD && git merge --no-edit v0.3.0 && git push --atomic origin HEAD:main v0.3.0`. When main has not moved, the merge is a fast-forward. When main moved after the fetch, nothing is pushed: do this step again.
 
 The tag starts `.github/workflows/release.yml`. It checks that the tagged commit changes only CHANGELOG.md and the version since a commit of main whose run passed all tests and real installs. Then it packs that commit, installs the package as a user gets it, and publishes it, without the tests again. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.
+
+After each run of `ci.yml` on main that passes, `release.yml` publishes the same commit to npm's `next` as an experimental build, without a version commit, a tag or a GitHub release. Its version is the next patch version, the number of commits up to it and the commit, such as `0.9.17-next.628.gea7cc93` (`scripts/next-version.ts`). A run of a commit older than the build on `next`, such as one run again, publishes nothing, and neither does a run by hand. One run waits in the group `release-next`, and a newer one takes its place. A Pots on an experimental build follows `next`: `pots update next` moves to it, `pots update stable` back.

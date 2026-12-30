@@ -119,6 +119,22 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(tidies()).toHaveLength(1);
   });
 
+  it("tidies with the model and thinking level the bot works with, also on a fallback", async () => {
+    const files = writesTheFileItIsToldToNote(() => ({ text: "Nothing to take out." }));
+    model = await startFakeModel((request) => (request.model === "coworker" ? { fail: { status: 429, message: "you have reached your session usage limit" } } : files(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    const definition = join(gateway.botDir, "bot.json");
+    writeFileSync(definition, JSON.stringify({ ...JSON.parse(readFileSync(definition, "utf8")), thinking: "low", fallback: [{ model: "fake/helper", thinking: "high" }] }));
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the answer on the fallback" });
+    await waitFor(() => gateway.output.findLast((line) => /^agent (working|idle)$/.test(String(line.message)))?.message === "agent idle", { what: "the end of its run" });
+    for (const file of ["notes.md", "memory/build.md", "AGENTS.md", "notes.md", "memory/tea.md"]) await say(`note ${file}`);
+    await waitFor(() => tidies().length === 1, { what: "the tidy" });
+    expect(tidies().map(({ model, thinking }) => ({ model, thinking }))).toEqual([{ model: "helper", thinking: "high" }]);
+    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => !/failed/i.test(String(line.message))));
+  });
+
   it("wakes nobody when a tidy fails, not when its model answers again either, and starts no other that day", async () => {
     let spent = true;
     const script = writesTheFileItIsToldToNote(() => (spent ? { fail: { status: 429, message: "you (alice) have reached your weekly usage limit, upgrade for higher limits" } } : { text: "Nothing." }));

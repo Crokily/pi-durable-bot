@@ -21,15 +21,8 @@ import { renderSVG } from "uqr";
 
 const usage =
   "usage: node login.mjs --env <path of the env file to write> [--pin <the digits the phone shows>] [--status] [--bot <bot ID, default $POTS_BOT>] [--api <another iLink address, for tests>]";
-/** The openclaw-weixin version whose protocol this follows, and Pots' own after it, as the protocol asks. */
+/** The openclaw-weixin version whose protocol this follows. */
 const PROTOCOL = [3, 0, 0];
-const version = (() => {
-  try {
-    return JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
-  } catch {
-    return "unknown";
-  }
-})();
 const HEADERS = { "iLink-App-Id": "bot", "iLink-App-ClientVersion": String((PROTOCOL[0] << 16) | (PROTOCOL[1] << 8) | PROTOCOL[2]) };
 /** How long one binding may take, from the first QR code, as in Tencent's client. */
 const WAIT_MS = 480_000;

@@ -604,15 +604,15 @@ describe("the Quick Tunnel", () => {
     expect(messages).toEqual([]);
   });
 
-  it("gives up on a link's wait soon when cloudflared ends at once each time, and says why", async () => {
+  it("gives up on a link's wait the third time cloudflared ends at once, not at the wait's end, and says why", async () => {
     const quits = join(dir, "quits.cjs");
     writeFileSync(quits, 'process.stderr.write("ERR failed to request quick Tunnel: 429 Too Many Requests\\n"); process.exit(1);');
-    const started = Date.now();
-    const error = await make({ program: async () => [process.execPath, quits], startTimeoutMs: 30_000 })
+    let starts = 0;
+    const error = await make({ program: async () => (starts++, [process.execPath, quits]), startTimeoutMs: 30_000 })
       .ensure()
       .then(() => undefined, (error: Error) => error.message);
     expect(error).toBe("Cloudflare refused a new Quick Tunnel for now (too many requests); try again in a few minutes");
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(starts).toBe(3);
   });
 
   it("does not take the made-up address that Clash's DNS gives every name for a name that others can open", async () => {

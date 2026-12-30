@@ -274,10 +274,6 @@ export class TimersHandle {
     return this.#run(Timers.use((timers) => timers.start));
   }
 
-  stop(): Promise<void> {
-    return this.#run(Timers.use((timers) => timers.stop));
-  }
-
   add(dueAt: number, note: string, options?: WakeOptions): Promise<AddedTimer> {
     return this.#run(Timers.use((timers) => timers.add(dueAt, note, options)));
   }

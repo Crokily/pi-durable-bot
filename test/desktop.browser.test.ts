@@ -25,7 +25,7 @@ async function serveDesktop(resizable = false, area: [number, number, number, nu
   const now = Date.now();
   const link = { state: "open" as const, mine: false, now, expires: now + 900_000, resizable, size: null };
   const html = renderDesktopPage(
-    { ...link, id: "D1", text: "Enter the code", input: "code", area, minutes: 15, expiresAt: link.expires, startedAt: null, madeFor: null },
+    { ...link, id: "D1", text: "Enter the code", input: "code", area, minutes: 15, expiresAt: link.expires, startedAt: null },
     "Ada", { lang, quickTunnel: false, remote: "darwin" },
   );
   const url = chrome.serve(html);

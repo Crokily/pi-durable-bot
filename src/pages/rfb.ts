@@ -353,7 +353,6 @@ async function signIn(channel: VncConnection, target: VncTarget): Promise<void> 
 export interface ServerInit {
   readonly width: number;
   readonly height: number;
-  readonly name: string;
   readonly bytes: Buffer;
 }
 
@@ -364,7 +363,6 @@ export async function readServerInit(channel: Channel): Promise<ServerInit> {
   return {
     width: head.readUInt16BE(0),
     height: head.readUInt16BE(2),
-    name: name.toString("utf8"),
     bytes: Buffer.concat([head, name]),
   };
 }

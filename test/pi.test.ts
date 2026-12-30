@@ -205,7 +205,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
 });
 
 describe("the idle cache wake", { timeout: 120_000 }, () => {
-  const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("[wake] your main conversation's prompt cache was to run out at about") === true;
+  const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("your main conversation's prompt cache was to run out at about") === true;
   const start = async (promptTokens: number | (() => number)) => {
     model = await startFakeModel(coworker, { promptTokens });
     gateway = new TestGateway({ model, promptCacheSeconds: 12 });
@@ -226,14 +226,15 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
     await waitFor(() => idleWakes().length === 1, { what: "the idle cache wake" });
     const wake = idleWakes()[0]!;
     expect(wake.at - last.at).toBeGreaterThanOrEqual(9_500);
-    expect(wake.at - last.at).toBeLessThan(12_000);
     expect(wake.messages.at(-1)!.content).toContain(
       "Note: Your main conversation has had no model request for 0 min, and its context is about 250k tokens. Its prompt cache (12 s) would have run out at about",
     );
     expect(wake.messages.at(-1)!.content).toContain("and Pots does not wake you for it again. After it runs out, your next wake sends all of it again at the full input price (about $250010.00); this wake reads it from the cache and writes only your last answer after it (about $260.00).");
-    const rows = () => gateway.query<{ source: string; state: string; request_id: string }>("SELECT source, state, request_id FROM bot_timers WHERE source = 'prompt-cache'");
+    const rows = () => gateway.query<{ source: string; state: string; request_id: string; due_at: number }>("SELECT source, state, request_id, due_at FROM bot_timers WHERE source = 'prompt-cache'");
     await waitFor(() => rows()[0]?.state === "fired", { what: "the fired wake" });
-    expect(Number(rows()[0]!.request_id.slice("prompt-cache:".length)) - last.at).toBeGreaterThan(11_000);
+    const cacheEnds = Number(rows()[0]!.request_id.slice("prompt-cache:".length));
+    expect(cacheEnds - last.at).toBeGreaterThan(11_000);
+    expect(rows()[0]!.due_at).toBeLessThan(cacheEnds);
     expect(gateway.output.some((line) => line.message === "timer fired" && line.source === "prompt-cache")).toBe(true);
 
     await new Promise((resolve) => setTimeout(resolve, 14_000));

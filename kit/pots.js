@@ -35,9 +35,6 @@
   var MAX_BYTES = 64 * 1024;
   /** Waits between tries after a failed send, in ms; the last one repeats. */
   var RETRY_DELAYS = [1000, 2000, 4000, 8000, 15000, 30000];
-  /** Waits between tries to read the page's version when it loads, in ms; then the kit gives up. */
-  // No retries: a version read seconds later can belong to a page that changed after this one loaded.
-  var VERSION_DELAYS = [];
 
   // ---- Plain functions: no DOM ----
 
@@ -226,32 +223,25 @@
   /**
    * When the HTML file came without its version: the page's version from __pots/info, read once, when the kit starts.
    * Answers carry the version of the page the person sees, so a version read later, after the page may have changed,
-   * would be wrong. A network failure or a
-   * server error is not tried again (VERSION_DELAYS is empty: a later read could see a newer page); it rejects with
-   * {status} (0 when there was no answer).
+   * would be wrong. A network failure or a server error is not tried again: a later read could see a newer page. It
+   * rejects with {status} (0 when there was no answer).
    *
-   * io: {fetch(url, init) → Promise<Response>, sleep(ms) → Promise}
+   * io: {fetch(url, init) → Promise<Response>}
    */
   function readVersion(base, io) {
-    var attempt = 0;
-    var once = function () {
-      return io
-        .fetch(base + "__pots/info", { cache: "no-store", credentials: "same-origin" })
-        .then(function (response) {
-          if (!response.ok) throw { status: response.status };
-          return response.json();
-        })
-        .then(function (info) {
-          if (!info || info.version == null) throw { status: 0 };
-          return String(info.version);
-        })
-        .then(null, function (error) {
-          var failed = error && typeof error.status === "number" ? error.status : 0;
-          if (retryable(failed) && attempt < VERSION_DELAYS.length) return io.sleep(VERSION_DELAYS[attempt++]).then(once);
-          throw { status: failed };
-        });
-    };
-    return once();
+    return io
+      .fetch(base + "__pots/info", { cache: "no-store", credentials: "same-origin" })
+      .then(function (response) {
+        if (!response.ok) throw { status: response.status };
+        return response.json();
+      })
+      .then(function (info) {
+        if (!info || info.version == null) throw { status: 0 };
+        return String(info.version);
+      })
+      .then(null, function (error) {
+        throw { status: error && typeof error.status === "number" ? error.status : 0 };
+      });
   }
 
   /**
@@ -366,7 +356,7 @@
       try {
         served = servedVersion(performance.getEntriesByType("navigation"));
       } catch (error) {}
-      loaded = served ? Promise.resolve(served) : readVersion(base, { fetch: function (url, init) { return fetch(url, init); }, sleep: sleep });
+      loaded = served ? Promise.resolve(served) : readVersion(base, { fetch: function (url, init) { return fetch(url, init); } });
       loaded.then(null, function () {});
     }
     return loaded;

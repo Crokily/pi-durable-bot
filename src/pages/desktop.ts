@@ -72,7 +72,6 @@ export interface DesktopView {
   readonly size: { width: number; height: number } | null;
   readonly displays?: Display[];
   readonly mine: boolean;
-  readonly madeFor: string | null;
 }
 
 export type StartResult = { ok: true; secret: string; view: DesktopView } | { ok: false; status: number; code: string; error: string };
@@ -233,7 +232,6 @@ export class BotDesktop {
       size: layout ? { width: layout.width, height: layout.height } : null,
       displays: state === "started" ? displays : undefined,
       mine,
-      madeFor: row.made_for,
     };
   }
 

@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { type StatusFacts, statusFacts } from "../src/bot/status-facts.ts";
 import { TerminalDm } from "../src/channels/terminal/dm.ts";
@@ -10,6 +10,7 @@ import { terminalDir } from "../src/channels/terminal/index.ts";
 import { CHAT_IDLE_MS, CHAT_LIMITS, CHAT_UNOPENED_MS, chatTimes } from "../src/pages/chat.ts";
 import { PageHost } from "../src/pages/host.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { TEST_MS } from "./support/limits.ts";
 import { recordWakes } from "./support/wakes.ts";
 
 const PUBLIC = "https://pages.example.test";
@@ -312,18 +313,19 @@ describe("the chat link", () => {
   });
 
   it("answers a question for news that waits with nothing once its link ends", async () => {
-    chatTimes.waitMs = 5_000;
+    const before = chatTimes.waitMs;
+    chatTimes.waitMs = TEST_MS;
+    onTestFinished(() => void (chatTimes.waitMs = before));
     const { path, cookie, link } = await started(f);
     const first = (await http(f, "GET", `${path}state`, { cookie })).json;
     const waiting = http(f, "GET", `${path}state?after=${first.cursor}`, { cookie });
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const asked = Date.now();
     await f.pages.chat.revoke(link);
+    expect((await waiting).json).toMatchObject({ ok: false, code: "revoked" });
     botLine(f, { text: "after the end" });
-    const answer = await waiting;
-    expect(answer.json).toMatchObject({ ok: false, code: "revoked" });
-    expect(answer.body).not.toContain("after the end");
-    expect(Date.now() - asked).toBeLessThan(2_000);
+    const later = await http(f, "GET", `${path}state?after=${first.cursor}`, { cookie });
+    expect(later.json).toMatchObject({ ok: false, code: "revoked" });
+    expect(later.body).not.toContain("after the end");
   });
 
   it("writes a message once per send ID, also when the retry comes after a restart, and keeps the cookie with each action", async () => {

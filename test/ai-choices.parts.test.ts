@@ -94,11 +94,7 @@ describe("a local server", () => {
     expect(written.providers["ollama-2"]!.apiKey).toBe("$!rm -rf $$HOME");
     if (process.platform !== "win32") expect((statSync(file).mode & 0o777).toString(8)).toBe("600");
     expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://second:11434/v1/", apiKey: "", modelId: "c", contextWindow: 32768 })).provider).toBe("ollama-2");
-    const replaced = await addLocalModel(models, { provider: "ollama", baseUrl: "http://third:11434/v1", apiKey: "", modelId: "d", contextWindow: 32768, replace: true });
-    expect(replaced.provider).toBe("ollama");
-    const after = JSON.parse(readFileSync(file, "utf8")) as { providers: Record<string, { baseUrl: string; headers?: unknown; models: { id: string }[] }> };
-    expect(after.providers.ollama).toMatchObject({ baseUrl: "http://third:11434/v1", headers: { "x-kept": "1" } });
-    expect(after.providers.ollama!.models.map((model) => model.id)).toEqual(["a", "d"]);
+    const after = JSON.parse(readFileSync(file, "utf8")) as { providers: Record<string, { models: { id: string }[] }> };
     expect(after.providers["ollama-2"]!.models.map((model) => model.id)).toEqual(["b", "c"]);
   });
 

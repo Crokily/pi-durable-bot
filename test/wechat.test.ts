@@ -10,6 +10,7 @@ import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FileInfo, MAY_HAVE_BEEN_SENT, NotSent } from "../src/core/channel.ts";
 import { VERSION } from "../src/core/version.ts";
+import { fastClock } from "./support/fast-clock.ts";
 import { waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 import { ALICE, BOT_ID, TOKEN, fakeWeChat, textMessage } from "./support/wechat.ts";
@@ -66,23 +67,26 @@ const state = () => JSON.parse(readFileSync(join(dir, "channels", "wechat.json")
 
 describe("WeChat channel: receiving", () => {
   it("tells WeChat it starts, as Tencent's client does: its headers, base_info with Pots' version after the protocol's, and the token", async () => {
-    await channel.start(sink());
-    await vi.waitFor(() => expect(wechat.calls("getupdates").length).toBeGreaterThan(0));
-    const [start] = wechat.calls("msg/notifystart");
-    expect(start!.headers).toMatchObject({
-      authorization: `Bearer ${TOKEN}`,
-      authorizationtype: "ilink_bot_token",
-      "ilink-app-id": "bot",
-      "ilink-app-clientversion": String(0x030000),
-      "content-type": "application/json",
-    });
-    expect(Buffer.from(String(start!.headers["x-wechat-uin"]), "base64").toString()).toMatch(/^\d+$/);
-    expect(start!.body).toEqual({ base_info: { channel_version: `3.0.0/pots-${VERSION}`, bot_agent: `Pots/${VERSION}` } });
-    expect(wechat.calls("getupdates")[0]!.body).toEqual({ get_updates_buf: "", base_info: start!.body.base_info });
-    expect(channel.me).toEqual({ address: `wechat:@${BOT_ID}`, name: "Pots", bot: true });
-    const started = Date.now();
-    await channel.stop();
-    expect(Date.now() - started).toBeLessThan(1_000);
+    const clock = fastClock();
+    try {
+      await channel.start(sink());
+      await vi.waitFor(() => expect(wechat.calls("getupdates").length).toBeGreaterThan(0));
+      const [start] = wechat.calls("msg/notifystart");
+      expect(start!.headers).toMatchObject({
+        authorization: `Bearer ${TOKEN}`,
+        authorizationtype: "ilink_bot_token",
+        "ilink-app-id": "bot",
+        "ilink-app-clientversion": String(0x030000),
+        "content-type": "application/json",
+      });
+      expect(Buffer.from(String(start!.headers["x-wechat-uin"]), "base64").toString()).toMatch(/^\d+$/);
+      expect(start!.body).toEqual({ base_info: { channel_version: `3.0.0/pots-${VERSION}`, bot_agent: `Pots/${VERSION}` } });
+      expect(wechat.calls("getupdates")[0]!.body).toEqual({ get_updates_buf: "", base_info: start!.body.base_info });
+      expect(channel.me).toEqual({ address: `wechat:@${BOT_ID}`, name: "Pots", bot: true });
+      await channel.stop();
+    } finally {
+      clock.end();
+    }
     expect(wechat.calls("msg/notifystop")).toHaveLength(1);
   });
 
@@ -425,7 +429,7 @@ describe("WeChat channel: sending", () => {
     expect(wechat.calls("sendtyping")).toHaveLength(typing);
   });
 
-  it("has no reactions, and finds no sent message", async () => {
+  it("has no reactions", async () => {
     await channel.start(sink());
     await expect(channel.react(`wechat:#${ALICE}/52`, "👍", false)).rejects.toThrow("WeChat's ClawBot chat has no reactions");
   });

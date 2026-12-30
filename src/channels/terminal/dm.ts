@@ -98,10 +98,6 @@ export class TerminalDm {
     return this.#fact(raw);
   }
 
-  end(): string {
-    return String(this.#index());
-  }
-
   changedSince(cursor: string): boolean {
     return size(this.file) > offsetOf(cursor);
   }

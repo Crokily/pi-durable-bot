@@ -107,9 +107,11 @@ describe("receiving", () => {
     });
     expect(stored).toEqual(["update:1001", "update:1002", "update:1003"]);
     expect(logs).toContain("update not stored; Telegram gives it again with the next poll");
-    const started = Date.now();
+    const neverAnswers = () => {};
+    telegram.script("getUpdates", neverAnswers);
+    telegram.push({ ...updates.dm, update_id: 1004 });
+    await vi.waitFor(() => expect(methods("getUpdates")).toHaveLength(4));
     await channel.stop();
-    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it("answers a button press as soon as it is stored, with no text, and names the button", async () => {

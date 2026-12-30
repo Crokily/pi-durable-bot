@@ -46,7 +46,7 @@ export type ChildRecord = {
   stopFinished?: boolean;
   reporters: string[];
   reported: EntryId[];
-  result?: { at: number; failed?: string };
+  result?: { failed?: string };
   waiters?: string[];
   told?: string[];
 };
@@ -217,10 +217,10 @@ export async function endWaits(tx: Tx, records: readonly ChildRecord[]): Promise
   await Promise.all(deliveries);
 }
 
-export function keepAnswer(record: ChildRecord, answer: EntryId, now: number): void {
+export function keepAnswer(record: ChildRecord, answer: EntryId): void {
   if (record.reported.includes(answer)) return;
   record.reported.push(answer);
-  record.result = { at: now };
+  record.result = {};
 }
 
 export function shownChildren(listed: readonly ChildInfo[], limit = 20): ChildInfo[] {
@@ -464,13 +464,13 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
             if (settled.reason === "aborted" || record.stoppedAt !== undefined) return next;
             const detail = settled.detail === undefined ? "" : `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}`;
             const failed = `${settled.reason}${detail}`;
-            record.result = { at: runtime.now(), failed };
+            record.result = { failed };
             const run = (await tx.doc(LiveDoc, conversationId)).runFailure;
             const first = run?.inputs.includes(submission.id) ? await tx.submission(run.inputs[0]!) : undefined;
             if (first && first.id !== submission.id && first.requestId?.startsWith("child:")) return next;
             return { ...next, checkpoint: { phase: "report" as const, end: { status: "failed" as const, text: failed } } };
           }
-          if (settled.type === "input") keepAnswer(record, settled.answer, runtime.now());
+          if (settled.type === "input") keepAnswer(record, settled.answer);
           return next;
         }, context);
       },
@@ -497,7 +497,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         await runtime.commit(async (tx) => {
           const state = await tx.doc(Children, runtime.conversationId);
           const record = state.children[reporter.input.child];
-          if (end && record && (end.status === "answered" || record.stoppedAt === undefined)) record.result = end.status === "failed" ? { at: runtime.now(), failed: end.text } : { at: runtime.now() };
+          if (end && record && (end.status === "answered" || record.stoppedAt === undefined)) record.result = end.status === "failed" ? { failed: end.text } : {};
           await finish(tx, state, String(reporter.id), runtime.now());
           const to = parent === undefined ? undefined : state.children[parent.id];
           if (to && to.stoppedAt === undefined && record && record.stoppedAt === undefined) {
@@ -512,7 +512,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         const state = await tx.doc(Children, runtime.conversationId);
         const record = state.children[reporter.input.child];
         const submission = await tx.submissionByRequest(reporter.input.conversationId, `child:${reporter.id}`);
-        if (record && submission?.type === "input" && submission.status === "done") keepAnswer(record, submission.answer, runtime.now());
+        if (record && submission?.type === "input" && submission.status === "done") keepAnswer(record, submission.answer);
         await finish(tx, state, String(reporter.id), runtime.now());
         return { status: "terminal", outcome: { status: "aborted" } };
       }, context),

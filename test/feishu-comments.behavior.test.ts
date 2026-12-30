@@ -140,7 +140,7 @@ describe("a comment on a Feishu document", () => {
     const { comment, reply } = docs.comment(PLAN, ALICE, "Friday", [mention("ou_bot"), said(" when?")]);
     const file = join(gateway.botDir, "channels", "feishu.json");
     const state = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
-    writeFileSync(file, JSON.stringify({ ...state, typing: [`feishu:doc/docx/${PLAN}/${comment}/${reply}`] }));
+    writeFileSync(file, JSON.stringify({ ...state, typing: { [`feishu:doc/docx/${PLAN}/${comment}/${reply}`]: 0 } }));
     await fetch(`${feishu.url}/open-apis/drive/v2/files/${PLAN}/comments/reaction?file_type=docx`, {
       method: "POST",
       headers: { "content-type": "application/json" },

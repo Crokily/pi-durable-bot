@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Screen, ScreenLeases } from "../agent/screen.ts";
 import type { VncSetting } from "../bot/definition.ts";
 import { CLAIM_LINE, removeClaim, writeSecrets } from "../core/env-file.ts";
-import { addMissingColumns, type Sql } from "../core/sql.ts";
+import type { Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import type { StatusFacts } from "../bot/status-facts.ts";
@@ -48,11 +48,6 @@ CREATE TABLE IF NOT EXISTS bot_secret_links (
   claim TEXT
 );
 `;
-
-const ADDED_COLUMNS = [
-  ["bot_page_links", "folder", "TEXT"],
-  ["bot_secret_links", "claim", "TEXT"],
-] as const;
 
 const DAY_MS = 86_400_000;
 export const PAGE_DAYS = 30;
@@ -185,7 +180,6 @@ export class BotPages {
 
   static async open(options: BotPagesOptions): Promise<BotPages> {
     await options.sql.exec(SCHEMA);
-    await addMissingColumns(options.sql, ADDED_COLUMNS);
     const desktop = await BotDesktop.open({
       sql: options.sql,
       dir: options.dir,
@@ -245,7 +239,6 @@ export class BotPages {
         await tx.run("UPDATE bot_page_links SET revoked_at = ? WHERE page = ? AND revoked_at IS NULL", now, page);
         return;
       }
-      await tx.run("UPDATE bot_page_links SET folder = ? WHERE page = ? AND revoked_at IS NULL AND folder IS NULL", current, page);
       await tx.run("UPDATE bot_page_links SET revoked_at = ? WHERE page = ? AND revoked_at IS NULL AND substr(folder, instr(folder, ':')) != ?", now, page, withoutDevice(current));
     });
     return current;

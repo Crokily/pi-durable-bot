@@ -41,7 +41,7 @@ describe("the terminal DM", () => {
     expect(page.changedSince(cursor)).toBe(true);
     expect(page.read(cursor).lines.map((line) => line.text)).toEqual(["later"]);
     appendFileSync(page.file, '{"id":"m-half"');
-    expect(page.read(page.end()).lines).toEqual([]);
+    expect(page.read(page.read().cursor).lines).toEqual([]);
   });
 
   it("answers a request for secrets once, writes only to the secrets folder, and tells the bot only the keys", () => {

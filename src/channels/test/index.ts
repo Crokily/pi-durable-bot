@@ -28,9 +28,8 @@ export function validateChannel(config: ChannelConfig): void {
 }
 
 export function createChannel(config: ChannelConfig, env: ChannelEnv, { readOnFirstStart = false } = {}): ChannelAdapter {
-  const every = typeof config.workingEvery === "number" ? config.workingEvery : 1_000;
   const slow = typeof config.slowPosts === "object" && config.slowPosts !== null ? (config.slowPosts as Record<string, number>) : {};
-  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, every, slow, readOnFirstStart);
+  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, slow, readOnFirstStart);
 }
 
 export interface PlatformRecord {
@@ -63,7 +62,7 @@ class TestChannel implements ChannelAdapter {
   #sink?: ChannelSink;
   readonly working: WorkingSign;
 
-  constructor(id: string, dir: string, me: string, env: ChannelEnv, every: number, slow: Record<string, number>, readOnFirstStart: boolean) {
+  constructor(id: string, dir: string, me: string, env: ChannelEnv, slow: Record<string, number>, readOnFirstStart: boolean) {
     this.id = id;
     this.#readOnFirstStart = readOnFirstStart;
     this.#slow = slow;
@@ -71,7 +70,7 @@ class TestChannel implements ChannelAdapter {
       if (existsSync(join(dir, "refuse-working"))) throw new Error("the test platform refuses typing");
       await appendFile(join(dir, "working.jsonl"), `${JSON.stringify({ type, to, at: Date.now() })}\n`);
     };
-    this.working = { every, show: (at) => record("show", at), stop: (at) => record("stop", at) };
+    this.working = { every: 1_000, show: (at) => record("show", at), stop: (at) => record("stop", at) };
     this.#dir = dir;
     this.#file = join(dir, "platform.jsonl");
     this.#me = me;

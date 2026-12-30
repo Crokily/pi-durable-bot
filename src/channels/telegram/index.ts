@@ -19,7 +19,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, nestedOf, NotSent } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent, quietLogger } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
@@ -192,7 +192,7 @@ class TelegramChannel implements ChannelAdapter {
       throw error;
     });
     if (!bot.username) throw new Error("Telegram did not say the bot's username");
-    this.#sdk = new GatewayTelegramAdapter(this.#token, { id: bot.id, username: bot.username }, quietLogger(sink.log));
+    this.#sdk = new GatewayTelegramAdapter(this.#token, { id: bot.id, username: bot.username }, quietLogger(sink.log, "telegram sdk"));
     this.#bot = bot;
     this.#sink = sink;
     remember(this.#usernames, bot.username.toLowerCase(), String(bot.id));
@@ -996,13 +996,3 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
   if (map.size > REMEMBER) map.delete(map.keys().next().value!);
 }
 
-function quietLogger(log: ChannelSink["log"]) {
-  const logger = {
-    debug: () => {},
-    info: () => {},
-    warn: (message: string, data?: unknown) => log(`telegram sdk: ${message}`, { data: String(data ?? "") }),
-    error: (message: string, data?: unknown) => log(`telegram sdk: ${message}`, { data: String(data ?? "") }),
-    child: () => logger,
-  };
-  return logger;
-}

@@ -89,10 +89,6 @@ export class Links<Row extends LinkRow> {
     this.#options = options;
   }
 
-  get stopped(): boolean {
-    return this.#stopped;
-  }
-
   id(row: { id: number }): string {
     return `${this.#options.prefix}${row.id}`;
   }

@@ -121,10 +121,9 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     expect(steps()).toEqual([`show test:#dm-alice/${dm}`, `stop test:#dm-alice/${dm}`]);
 
     const root = gateway.say("general", "bob", "the release plan");
-    const reply = gateway.say("general", "bob", `@${ME} thoughts?`, root);
+    gateway.say("general", "bob", `@${ME} thoughts?`, root);
     await waitFor(() => gateway.sent().length === 2 && stopped(), { what: "the thread's reply" });
     expect(steps().slice(2)).toEqual([`show test:#general/${root}`, `stop test:#general/${root}`]);
-    expect(reply).toBeDefined();
 
     click("ops", "carol", "m-42");
     await waitFor(() => gateway.sent().length === 3 && stopped(), { what: "the click's reply" });
@@ -285,7 +284,7 @@ describe("typing after a restart", { timeout: 90_000 }, () => {
 
   it("shows again on the newest mention, also one the run had not taken in yet, and keeps no row of what is over", async () => {
     await setUp();
-    const first = gateway.say("general", "alice", `@${ME} please wait for go`);
+    gateway.say("general", "alice", `@${ME} please wait for go`);
     await waitFor(() => signs().length >= 1, { what: "the sign" });
     const second = gateway.say("general", "bob", `@${ME} one more thing`);
     await waitFor(() => steps().length === 3, { what: "the sign on the new mention" });
@@ -297,7 +296,6 @@ describe("typing after a restart", { timeout: 90_000 }, () => {
     go();
     await waitFor(() => gateway.sent().length >= 1 && stopped() && gateway.output.some((line) => line.message === "agent idle"), { what: "the reply" });
     expect(steps().every((step) => step.endsWith(`/${second}`))).toBe(true);
-    expect(first).toBeDefined();
     expect(gateway.query("SELECT submission FROM bot_working")).toEqual([]);
   });
 

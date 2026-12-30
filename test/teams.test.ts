@@ -11,6 +11,7 @@ import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
 import { type ChannelHttp, type ChannelRequest, type ChannelResponse, type ChannelSink, type ConnectionChange, type Happening, MAY_HAVE_BEEN_SENT } from "../src/core/channel.ts";
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { fastClock } from "./support/fast-clock.ts";
 import { WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 import { type Unreachable, unreachable } from "./support/unreachable.ts";
@@ -656,7 +657,7 @@ describe("Teams: sending", () => {
     });
   });
 
-  it("refuses a text over the limit, never cuts it, and finds no sent message by its send ID", async () => {
+  it("refuses a text over the limit and never cuts it", async () => {
     const { channel, fake } = await connect();
     const long = "x".repeat(28_001);
     expect(channel.checkText(`teams:#${CHAT}`, long)).toMatch(/about 28000 bytes/);
@@ -1069,26 +1070,39 @@ describe("Teams: backfill", () => {
   });
 
   it("stop ends a backfill that waits for Graph, and its tries, at once", async () => {
-    const { channel, fake, sink, events } = await connect({ state, places: [`teams:#${CHAT}`] });
+    const timeouts = { retry: 10_000 };
+    const { channel, fake, sink, events } = await connect({ state, places: [`teams:#${CHAT}`], endpoints: { timeouts } });
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }));
-    const running = channel.backfill(sink, missedSince(1731800000000).missed);
-    await until(() => fake.requests.length > 0);
-    const stopping = Date.now();
-    await channel.stop();
-    await running;
-    expect(Date.now() - stopping).toBeLessThan(2000);
-    const tried = fake.requests.length;
-    await sleep(1500);
-    expect(fake.requests.length).toBe(tried);
+    const clock = fastClock();
+    try {
+      const running = channel.backfill(sink, missedSince(1731800000000).missed);
+      await clock.until(() => fake.requests.length >= 2, 1, "Graph asked again");
+      await channel.stop();
+      await running;
+      const tried = fake.requests.length;
+      await vi.advanceTimersByTimeAsync(timeouts.retry);
+      expect(fake.requests.length).toBe(tried);
+    } finally {
+      clock.end();
+    }
     expect(events).toEqual([]);
   });
 
   it("a token that does not come is bounded by the request's time, as the request is", async () => {
-    const { channel, fake } = await connect({ endpoints: { token: () => new Promise<string>(() => {}), timeouts: { request: 200, retry: 500 } } });
+    const timeouts = { request: 200, retry: 500 };
+    const { channel, fake } = await connect({ endpoints: { token: () => new Promise<string>(() => {}), timeouts } });
     fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
-    const started = Date.now();
-    await expect(channel.send(`teams:#${CHAT}`, "hi", "s1")).rejects.toThrow(/^Teams did not answer within 1 s; tried for \d+ s, then gave up$/);
-    expect(Date.now() - started).toBeLessThan(3000);
+    const clock = fastClock();
+    try {
+      let failure: string | undefined;
+      void channel.send(`teams:#${CHAT}`, "hi", "s1").catch((error: Error) => void (failure = error.message));
+      await vi.advanceTimersByTimeAsync(timeouts.retry - 1);
+      expect(failure).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(timeouts.request + 1);
+      expect(failure).toMatch(/^Teams did not answer within 1 s; tried for \d+ s, then gave up$/);
+    } finally {
+      clock.end();
+    }
     expect(fake.requests).toEqual([]);
   });
 

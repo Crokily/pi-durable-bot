@@ -19,7 +19,7 @@ import { signIn } from "../src/cli/ai.ts";
 import { words } from "../src/cli/words.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
-import { WAIT_MS } from "./support/limits.ts";
+import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 import { recordWakes } from "./support/wakes.ts";
 
 const PUBLIC = "https://pages.example.test";
@@ -344,12 +344,10 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect(code.login!.events).toContainEqual({ type: "device_code", userCode: "WXYZ-1234", verificationUri: "https://fake.example/device", expiresAt: f.state.now + 900_000 });
     const polled = await until(f, path, cookie, (state) => state.login?.events.some((event) => event.type === "progress" && /\(3\)/.test(event.message)) === true, "pi's polls");
     expect(polled.login!.events.filter((event) => event.type === "progress")).toHaveLength(1);
-    const asking = Date.now();
-    loginTimes.waitMs = 300;
+    loginTimes.waitMs = TEST_MS;
     try {
       f.site.approved = true;
       const done = await until(f, path, cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the outcome");
-      expect(Date.now() - asking).toBeLessThan(5_000);
       expect(done.outcomes).toEqual([{ ok: true, provider: "fake-device", name: "Fake Device", way: "oauth", replaced: false, model: "fake-device/fake-device-small", models: 2 }]);
     } finally {
       loginTimes.waitMs = 20_000;

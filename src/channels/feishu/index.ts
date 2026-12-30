@@ -178,14 +178,12 @@ function baseUrl(config: ChannelConfig): string {
 class FeishuError extends NotSent {
   readonly status: number;
   readonly code: number | undefined;
-  readonly feishuMessage: string;
   readonly retryAfter: number | undefined;
 
   constructor(what: string, status: number, code: number | undefined, msg: string, extra: string, retryAfter?: number) {
     super(`Feishu ${what}: HTTP ${status}${code !== undefined ? `, code ${code}` : ""}: ${msg}${extra}${explain(code)}`);
     this.status = status;
     this.code = code;
-    this.feishuMessage = msg;
     this.retryAfter = retryAfter;
   }
 }
@@ -202,7 +200,7 @@ const notForBot = (error: unknown) => error instanceof FeishuError && error.code
 const isQuota = (error: unknown) => error instanceof FeishuError && error.code === QUOTA_CODE;
 const appOperator = (event: { operator_type?: string; app_id?: string; user_id?: UserId }) => event.operator_type === "app" || (event.operator_type === undefined && !!event.app_id && !event.user_id?.open_id);
 
-export class FeishuChannel implements ChannelAdapter {
+class FeishuChannel implements ChannelAdapter {
   readonly id: string;
   readonly #secrets: string;
   readonly #base: string;
@@ -1995,7 +1993,7 @@ async function uploadForm(params: Record<string, unknown>): Promise<FormData | u
 
 function readState(file: string): State {
   try {
-    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<Omit<State, "typing"> & { typing: State["typing"] | Address[] }>;
+    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
     return {
       chats: value.chats ?? {},
       docs: value.docs ?? {},
@@ -2003,7 +2001,7 @@ function readState(file: string): State {
       dms: value.dms ?? {},
       messages: value.messages ?? {},
       reactions: value.reactions ?? {},
-      typing: Array.isArray(value.typing) ? Object.fromEntries(value.typing.map((at) => [at, 0])) : value.typing ?? {},
+      typing: value.typing ?? {},
       typingQuotaUntil: value.typingQuotaUntil ?? 0,
     };
   } catch {

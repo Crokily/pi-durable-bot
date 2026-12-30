@@ -25,7 +25,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent, quietLogger, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { download } from "../../core/request.ts";
@@ -171,7 +171,7 @@ class SlackChannel implements ChannelAdapter {
       botToken: tokens.SLACK_BOT_TOKEN!,
       userName: this.#env.botName,
       botUserId,
-      logger: quietLogger(sink.log),
+      logger: quietLogger(sink.log, "slack sdk"),
       webClientOptions: { ...this.#requests, requestInterceptor: uploadTime(this.#requests.timeout) },
       ...(this.#apiUrl ? { apiUrl: this.#apiUrl } : {}),
     });
@@ -1123,15 +1123,4 @@ async function* paginate<T extends { response_metadata?: { next_cursor?: string 
 
 function singleUseButton(element: Record<string, any> | undefined): boolean {
   return element?.type === "button" && onceId(element.action_id) !== undefined;
-}
-
-function quietLogger(log: ChannelSink["log"]) {
-  const logger = {
-    debug: () => {},
-    info: () => {},
-    warn: (message: string, data?: unknown) => log(`slack sdk: ${message}`, { data: String(data ?? "") }),
-    error: (message: string, data?: unknown) => log(`slack sdk: ${message}`, { data: String(data ?? "") }),
-    child: () => logger,
-  };
-  return logger;
 }

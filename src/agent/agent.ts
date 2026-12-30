@@ -593,7 +593,7 @@ export class Agent {
     const environments = new ToolEnvironments();
     const availability = options.availability ?? new Availability();
     if (!options.availability) availability.start();
-    const watched = options.availability ? models : availability.wrap(models);
+    const watched = availability.wrap(models);
     const notes = new WeakMap<AbortSignal, { text: string; at: number; dropped: () => void }>();
     const drop = (signal: AbortSignal, note: { dropped: () => void }) => {
       if (notes.get(signal) !== note) return;

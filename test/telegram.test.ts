@@ -871,11 +871,11 @@ describe("sending", () => {
     telegram.script("sendRichMessage", () => {});
     telegram.script("getChat", () => {});
     await expect(channel.send("telegram:#111", "on it", "s-hang")).rejects.toThrow(
-      /^Telegram sendRichMessage: no answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/,
+      /^Telegram did not answer sendRichMessage within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/,
     );
     expect(methods("sendRichMessage")).toHaveLength(1);
     expect(methods("sendMessage")).toEqual([]);
-    await expect(channel.call("getChat", { chat_id: -100200 })).rejects.toThrow(/^Telegram getChat: no answer within 1 s$/);
+    await expect(channel.call("getChat", { chat_id: -100200 })).rejects.toThrow(/^Telegram did not answer getChat within 1 s$/);
     expect(methods("getUpdates")).toHaveLength(1);
     expect(logs).toEqual([]);
   });
@@ -883,7 +883,7 @@ describe("sending", () => {
   it("says a send may have gone through when Telegram's answer stops halfway", async () => {
     await startWithin(300);
     telegram.script("sendRichMessage", (response) => response.writeHead(200, { "content-type": "application/json" }).write('{"ok":true,"result":{"message_id":'));
-    await expect(channel.send("telegram:#111", "on it", "s-half")).rejects.toThrow(/^Telegram sendRichMessage: no answer within 1 s; it may have gone through/);
+    await expect(channel.send("telegram:#111", "on it", "s-half")).rejects.toThrow(/^Telegram did not answer sendRichMessage within 1 s; it may have gone through/);
   });
 
   it("ends a send Telegram has not answered when the channel stops, and says it may have gone through", async () => {

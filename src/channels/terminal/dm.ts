@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join, posix } from "node:path";
 import { defaultEmojiResolver } from "chat";
 import type { Address, FileInfo } from "../../core/channel.ts";
 import { CLAIM_LINE, removeClaim, writeSecrets } from "../../core/env-file.ts";
 import { portableFileName } from "../../core/file-name.ts";
-import { appendRecordSync, platformFile } from "../test/index.ts";
+import { appendRecordSync, type PlatformRecord, platformFile, readLines } from "../test/index.ts";
 import { type SecretRequest, secretRequest, TERMINAL_BOT, terminalChannel, terminalPerson } from "./index.ts";
 
 export interface DmLine {
@@ -31,16 +31,7 @@ export type SecretAnswer = { saved: string[]; skipped: string[]; path: string } 
 const MAX_NAME = 120;
 export const dmTimes = { staleClaimMs: 30_000 };
 
-interface Raw {
-  id: string;
-  type: string;
-  at: number;
-  place: string;
-  person: string;
-  text?: string;
-  emoji?: string;
-  message?: string;
-  files?: FileInfo[];
+interface Raw extends PlatformRecord {
   secret?: SecretRequest;
   answers?: string;
   saved?: string[];
@@ -254,10 +245,7 @@ export class TerminalDm {
     } catch {
     }
     let after = 0;
-    for (let start = 0, end = file.indexOf(0x0a); end >= 0; start = end + 1, end = file.indexOf(0x0a, start)) {
-      const raw = parse(file.subarray(start, end).toString("utf8"));
-      if (raw && raw.place === this.place && raw.person === this.person) after = end + 1;
-    }
+    for (const { record, next } of readLines(this.file, 0).lines) if (record?.place === this.place && record.person === this.person) after = next;
     return String(after);
   }
 
@@ -270,28 +258,8 @@ export class TerminalDm {
   }
 
   #readFrom(offset: number): { lines: Raw[]; offset: number } {
-    const total = size(this.file);
-    if (total <= offset) return { lines: [], offset: Math.min(offset, total) };
-    const bytes = Buffer.alloc(total - offset);
-    const fd = openSync(this.file, "r");
-    try {
-      let read = 0;
-      while (read < bytes.length) {
-        const n = readSync(fd, bytes, read, bytes.length - read, offset + read);
-        if (n === 0) break;
-        read += n;
-      }
-    } finally {
-      closeSync(fd);
-    }
-    const end = bytes.lastIndexOf(0x0a);
-    if (end < 0) return { lines: [], offset };
-    const lines: Raw[] = [];
-    for (const text of bytes.subarray(0, end).toString("utf8").split("\n")) {
-      const raw = parse(text);
-      if (raw && raw.place === this.place) lines.push(raw);
-    }
-    return { lines, offset: offset + end + 1 };
+    const { lines, end } = readLines(this.file, offset);
+    return { lines: lines.flatMap(({ record }) => (record?.place === this.place ? [record as Raw] : [])), offset: end };
   }
 
   #index(): number {
@@ -354,16 +322,6 @@ function size(file: string): number {
 function offsetOf(cursor: string): number {
   const offset = Number(cursor);
   return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
-}
-
-function parse(text: string): Raw | undefined {
-  if (!text.trim()) return undefined;
-  try {
-    const raw = JSON.parse(text) as Raw;
-    return raw && typeof raw === "object" && typeof raw.id === "string" ? raw : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function secretsFileHas(path: string, claim: string): boolean {

@@ -8,7 +8,7 @@ import { MAX_FILE_BYTES } from "../gateway/files.ts";
 import { CHAT_COOKIE, type StoppedChats } from "./chat.ts";
 import { renderChatEnded, renderChatPage } from "./chat-page.ts";
 import { DESKTOP_COOKIE } from "./desktop.ts";
-import { desktopHeaders, pickLang, renderDesktopEnded, renderDesktopPage } from "./desktop-page.ts";
+import { desktopHeaders, renderDesktopEnded, renderDesktopPage } from "./desktop-page.ts";
 import { contentType, openFile, pageFolder, pathSegments, type Resolved } from "./files.ts";
 import { LOGIN_COOKIE, LOGIN_MINUTES } from "./login.ts";
 import { renderLoginEnded, renderLoginPage } from "./login-page.ts";
@@ -226,8 +226,7 @@ export class PageRequests {
   async #desktop(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
     const method = request.method ?? "GET";
     if (rest === undefined) return redirectToFolder(response, method, token, query);
-    const chosen = cookie(request, LANGUAGE_COOKIE);
-    const lang = chosen === "en" || chosen === "zh" ? chosen : pickLang(request.headers["accept-language"]);
+    const lang = pageLanguage(request, language());
     for (const [name, value] of Object.entries(desktopHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
     const bot = await this.#desktopOwner(token);
     const stopped = bot ? undefined : this.#notRunning("bot_desktop_links", token);

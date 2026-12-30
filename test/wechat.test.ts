@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
-import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FileInfo, NotSent } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FileInfo, MAY_HAVE_BEEN_SENT, NotSent } from "../src/core/channel.ts";
 import { VERSION } from "../src/core/version.ts";
 import { fastClock } from "./support/fast-clock.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -482,6 +482,17 @@ describe("WeChat channel: call", () => {
     expect(await channel.call("getconfig", { ilink_user_id: ALICE })).toEqual({ ret: 0, typing_ticket: "dGlja2V0LTE=" });
     await expect(channel.call("getupdates", {})).rejects.toThrow("getupdates is the channel's own");
     await expect(channel.call("sendmessage", { msg: { to_user_id: ALICE, item_list: [{ type: 2, image_item: { media: "chart.png" } }] } })).rejects.toThrow("full local path");
+  });
+
+  it("says that a message from call may have gone through when WeChat's answer says nothing, and surely did not when WeChat refused it", async () => {
+    await channel.start(sink());
+    const failure = () => channel.call("sendmessage", { msg: { to_user_id: ALICE, item_list: [{ type: 1, text_item: { text: "hi" } }] } }).then(() => undefined, (error: unknown) => error);
+    wechat.script("sendmessage", { http: 502 });
+    expect(String(await failure())).toContain(MAY_HAVE_BEEN_SENT);
+    wechat.script("sendmessage", { http: 403 });
+    const refused = await failure();
+    expect(refused).toBeInstanceOf(NotSent);
+    expect(String(refused)).not.toContain(MAY_HAVE_BEEN_SENT);
   });
 });
 

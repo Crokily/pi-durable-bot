@@ -6,17 +6,22 @@ import { Command, Flag, Prompt } from "effect/cli";
 import { runningGateway } from "../core/home.ts";
 import { findShell } from "../windows/admin.ts";
 import { checkJudge, checkModel, confirmWords, setUpModel } from "./ai.ts";
-import { firstWake, idFor, makerOf } from "../bot/new-bot.ts";
+import { firstWake, idFor, makerOf, nameProblem } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
 import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.ts";
-import { hasDesktop, onceDownloaded, openLink, qrCode } from "./page-link.ts";
+import { hasDesktop, offerLan, onceDownloaded, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
 import { failIfNodeMisreads } from "./misread-folder.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
 import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, sayIfOnlyNow, Service, takeProxy } from "./service.ts";
 import { words } from "./words.ts";
+
+const named = (name: string) => {
+  const problem = nameProblem(name.trim());
+  return problem ? Effect.fail(problem) : Effect.succeed(name);
+};
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
 
@@ -55,6 +60,7 @@ export const initCommand = Command.make(
       const interactive = process.stdin.isTTY === true;
       const ask = <A>(prompt: Prompt.Prompt<A>, missing: string) => (interactive ? Prompt.run(prompt) : Effect.fail(userError(`${missing} (no terminal to ask in)`)));
       const user = userInfo().username;
+      if (Option.isSome(input.name)) yield* named(input.name.value).pipe(Effect.mapError(userError));
 
       yield* Console.log(w.intro);
       yield* failIfNodeMisreads;
@@ -87,7 +93,7 @@ export const initCommand = Command.make(
       const model = given === undefined ? yield* setUpModel(models) : yield* checkModel(models, given);
 
       yield* step(2, w.stepName);
-      const name = Option.isSome(input.name) ? input.name.value : yield* ask(Prompt.String({ message: w.whatName, default: "Pots" }), "pass --name");
+      const name = Option.isSome(input.name) ? input.name.value : yield* ask(Prompt.String({ message: w.whatName, default: "Pots", validate: named }), "pass --name");
       const id = idFor(name);
       const judge = Option.isSome(input.judge) ? yield* checkJudge(models, input.judge.value, model) : "off";
       const started = yield* makeAndStart({ id, name, model, judge, about: Option.getOrUndefined(input.about)?.trim(), others, noService: input.noService, serviceProblem, system: input.system });
@@ -104,7 +110,7 @@ const onPage = (input: { system: boolean; link: boolean; interactive: boolean })
     if (problem) return problem;
     const where = input.link ? "remote" : hasDesktop() ? "local" : yield* askWhere();
     if (where === "terminal") return false;
-    const made = yield* setupLink(where, input.interactive);
+    const made = yield* setupLink(where);
     if (made === "terminal") return false;
     if (typeof made === "string") return { reason: made } satisfies NoPage;
     yield* showLink(made, where === "local");
@@ -196,7 +202,7 @@ interface MadeLink {
   unconfirmed?: true;
 }
 
-const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
+const setupLink = (where: Exclude<Where, "terminal">) =>
   Effect.gen(function* () {
     const w = words();
     if (where === "remote") {
@@ -207,9 +213,9 @@ const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
       const answer = yield* onceDownloaded(gatewayCall("POST", "/setup/link", { local: false, language: language() }));
       if (answer.ok) return answer.result as MadeLink;
       const error = answer.why === "refused" ? answer.error : answer.why;
-      if (!facts.lan || answer.why !== "refused" || answer.code !== "address" || !interactive) return error;
-      yield* Console.log(w.linkFailed(error));
-      const lan = yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false, ...confirmWords(w) }));
+      if (answer.why !== "refused" || answer.code !== "address") return error;
+      const lan = yield* offerLan(facts.lan, error);
+      if (lan === undefined) return error;
       if (!lan) return "terminal";
       return yield* linkHere(false);
     }

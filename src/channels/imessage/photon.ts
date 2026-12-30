@@ -3,9 +3,9 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { io } from "socket.io-client";
-import { type ConnectionChange, NotSent, Unclear } from "../../core/channel.ts";
-import { notConnected } from "../../core/not-connected.ts";
-import { download, either, request, within } from "../../core/request.ts";
+import { type ConnectionChange, NotSent } from "../../core/channel.ts";
+import { download } from "../../core/request.ts";
+import { ask } from "../ask.ts";
 
 /*
  * Photon's API 2.0, by the version 2026-07-01: requests over HTTPS, and events over one outgoing Socket.IO connection
@@ -117,12 +117,14 @@ export class Photon {
   readonly #project: string;
   readonly #key: string;
   readonly #stopping: AbortSignal;
+  readonly #channel: string;
 
-  constructor({ api, project, key, stopping }: { api: string; project: string; key: string; stopping: AbortSignal }) {
+  constructor({ api, project, key, stopping, channel }: { api: string; project: string; key: string; stopping: AbortSignal; channel: string }) {
     this.#api = api;
     this.#project = `/v1/projects/${project}`;
     this.#key = key;
     this.#stopping = stopping;
+    this.#channel = channel;
   }
 
   url(path: string): string {
@@ -164,31 +166,17 @@ export class Photon {
     return { authorization: `Bearer ${this.#key}`, "photon-version": API_VERSION };
   }
 
-  async #request<T>(method: string, path: string, { ms = REQUEST_MS, signal, headers, body }: { ms?: number; signal?: AbortSignal; headers?: Record<string, string>; body?: BodyInit } = {}): Promise<T> {
-    const stopped = () => (this.#stopping.reason as Error).message;
-    if (this.#stopping.aborted) throw new NotSent(stopped());
-    const limit = within(ms);
-    let response: Response;
-    let text: string;
-    try {
-      response = await request(this.url(path), { method, headers: { ...this.#headers, ...headers }, ...(body === undefined ? {} : { body }), signal: either(limit, this.#stopping, signal) });
-      text = await response.text();
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      const why = this.#stopping.aborted
-        ? stopped()
-        : limit.aborted
-          ? `Photon did not answer within ${Math.ceil(ms / 1_000)} s`
-          : `Photon did not answer: ${String((error as { cause?: unknown }).cause ?? error)}`;
-      throw method === "GET" || notConnected(error) ? new NotSent(why, { cause: error }) : new Unclear(why, { cause: error });
-    }
-    const answer = jsonOf(text);
-    if (response.ok) return answer as T;
-    const why = `Photon answered ${response.status}: ${problemText(answer as Problem | undefined)}`;
-    if (response.status === 404) throw new NotThere(why);
-    // Another try with the same key still runs: https://photon.codes/docs/beta/api-client/retries-and-timeouts#replay-header-and-problem-codes
-    const mayRun = response.status >= 500 || response.status === 408 || (answer as Problem | undefined)?.code === "IDEMPOTENCY_REQUEST_IN_PROGRESS";
-    throw method !== "GET" && mayRun ? new Unclear(why) : new NotSent(why);
+  #request<T>(method: string, path: string, { ms = REQUEST_MS, signal, headers, body }: { ms?: number; signal?: AbortSignal; headers?: Record<string, string>; body?: BodyInit } = {}): Promise<T> {
+    return ask({ platform: "Photon", changes: method !== "GET", ms, channel: this.#channel, stopping: this.#stopping, signal }, async ({ send, unclear }) => {
+      const response = await send(this.url(path), { method, headers: { ...this.#headers, ...headers }, ...(body === undefined ? {} : { body }) });
+      const answer = jsonOf(await response.text());
+      if (response.ok) return answer as T;
+      const why = `Photon answered ${response.status}: ${problemText(answer as Problem | undefined)}`;
+      if (response.status === 404) throw new NotThere(why);
+      // Another try with the same key still runs: https://photon.codes/docs/beta/api-client/retries-and-timeouts#replay-header-and-problem-codes
+      const mayRun = response.status >= 500 || response.status === 408 || (answer as Problem | undefined)?.code === "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+      throw mayRun ? unclear(new NotSent(why)) : new NotSent(why);
+    });
   }
 
   /** https://photon.codes/docs/beta/api-reference/websocket/session */

@@ -32,7 +32,7 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv, { readOnFi
   return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, slow, readOnFirstStart);
 }
 
-interface PlatformRecord {
+export interface PlatformRecord {
   id: string;
   type: string;
   at: number;
@@ -99,25 +99,13 @@ class TestChannel implements ChannelAdapter {
   }
 
   async #read(sink: ChannelSink): Promise<void> {
-    if (!existsSync(this.#file)) return;
-    const size = (await stat(this.#file)).size;
-    if (size <= this.#offset) return;
-    const text = (await readFile(this.#file)).subarray(this.#offset, size).toString("utf8");
-    const end = text.lastIndexOf("\n");
-    if (end < 0) return;
-    let at = this.#offset;
-    for (const line of text.slice(0, end).split("\n")) {
-      const lineAt = at;
-      at += Buffer.byteLength(line) + 1;
-      if (!line.trim()) {
-        this.#offset = at;
-        continue;
-      }
-      const record = parseRecord(line);
-      if (!record) sink.log("a line of platform.jsonl is not a record; skipped", { file: this.#file, offset: lineAt, bytes: Buffer.byteLength(line) });
+    const { lines, end } = readLines(this.#file, this.#offset);
+    for (const { record, at, next } of lines) {
+      if (!record) sink.log("a line of platform.jsonl is not a record; skipped", { file: this.#file, offset: at, bytes: next - at - 1 });
       else await sink.receive(record.id, record);
-      this.#offset = at;
+      this.#offset = next;
     }
+    this.#offset = end;
   }
 
   owns(address: Address): boolean {
@@ -247,6 +235,39 @@ function parseRecord(line: string): PlatformRecord | undefined {
   } catch {
     return undefined;
   }
+}
+
+interface PlatformLine {
+  record: PlatformRecord | undefined;
+  at: number;
+  next: number;
+}
+
+export function readLines(file: string, from: number): { lines: PlatformLine[]; end: number } {
+  if (!existsSync(file)) return { lines: [], end: 0 };
+  const fd = openSync(file, "r");
+  let bytes: Buffer;
+  try {
+    const total = fstatSync(fd).size;
+    if (total <= from) return { lines: [], end: total };
+    bytes = Buffer.alloc(total - from);
+    let read = 0;
+    while (read < bytes.length) {
+      const n = readSync(fd, bytes, read, bytes.length - read, from + read);
+      if (n === 0) break;
+      read += n;
+    }
+    bytes = bytes.subarray(0, read);
+  } finally {
+    closeSync(fd);
+  }
+  const lines: PlatformLine[] = [];
+  let start = 0;
+  for (let end = bytes.indexOf(0x0a); end >= 0; start = end + 1, end = bytes.indexOf(0x0a, start)) {
+    const text = bytes.subarray(start, end).toString("utf8");
+    if (text.trim()) lines.push({ record: parseRecord(text), at: from + start, next: from + end + 1 });
+  }
+  return { lines, end: from + start };
 }
 
 async function lineStart(file: string): Promise<string> {

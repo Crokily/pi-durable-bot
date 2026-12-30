@@ -4,13 +4,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Console, Effect, Exit, Layer, Option, Runtime } from "effect";
 import { CliError, CliOutput, Command, Flag } from "effect/cli";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
+import { readSettings } from "../pages/settings.ts";
+import { describePageServer, type PageServerStatus } from "../pages/status.ts";
 import { agentCommands } from "./agent.ts";
 import { botCommand } from "./bots.ts";
 import { chatCommand } from "./chat.ts";
-import { control, gatewayCall, listBots, userError } from "./control.ts";
+import { botError, control, gatewayCall, listBots, userError } from "./control.ts";
 import { initCommand } from "./init.ts";
 import { loginCommand } from "./login.ts";
-import { mcpCommand } from "./mcp.ts";
 import { sayIfNodeMisreads } from "./misread-folder.ts";
 import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
@@ -72,6 +73,7 @@ const status = Command.make("status", {}, () =>
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
             holds?: Held[];
             failure?: string;
+            definitionError?: string;
           };
           for (const hold of bot.holds ?? []) {
             const kept = held.get(hold.model);
@@ -85,6 +87,7 @@ const status = Command.make("status", {}, () =>
           const waiting = wait
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
             : "";
+          const definition = bot.definitionError === undefined ? "" : `; bot.json has an error, so it keeps its last good settings: ${bot.definitionError}`;
           const children = bot.children ? `, ${bot.children} child${bot.children === 1 ? "" : "ren"} working` : "";
           const channels = bot.channels.map(({ id: channel, down }) => {
             if (!down) return channel;
@@ -92,9 +95,12 @@ const status = Command.make("status", {}, () =>
             return `${channel} (${down.reason === undefined ? `connecting since ${since}` : `disconnected since ${since}: ${down.reason}`})`;
           });
           const model = bot.fallback ? `${bot.model} (fallback for ${bot.fallback.primary}: ${bot.fallback.why})` : bot.model;
-          return `${id}: ${bot.name}, ${model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${failure}${waiting}${error}`;
+          return `${id}: ${bot.name}, ${model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${definition}${failure}${waiting}${error}`;
         }),
-        Effect.orElseSucceed(() => `${id}: not running`),
+        Effect.orElseSucceed(() => {
+          const why = pid === undefined ? "" : botError(id).reason;
+          return `${id}: not running${why ? `: ${why}` : ""}`;
+        }),
       );
       yield* Console.log(line);
     }
@@ -115,8 +121,6 @@ const status = Command.make("status", {}, () =>
 
 const pageServerLine = (gatewayRuns: boolean) =>
   Effect.gen(function* () {
-    const { describePageServer } = yield* Effect.promise(() => import("../pages/host.ts"));
-    const { readSettings } = yield* Effect.promise(() => import("../pages/settings.ts"));
     const kept = yield* Effect.sync(() => {
       try {
         return readSettings().pagePort;
@@ -127,7 +131,7 @@ const pageServerLine = (gatewayRuns: boolean) =>
     if (gatewayRuns) {
       for (const id of listBots()) {
         const status = yield* control(id, "GET", "/page/server").pipe(Effect.option);
-        if (Option.isSome(status)) return describePageServer(status.value as Parameters<typeof describePageServer>[0], kept);
+        if (Option.isSome(status)) return describePageServer(status.value as PageServerStatus, kept);
       }
     }
     return describePageServer(undefined, kept);
@@ -187,13 +191,17 @@ const service = Command.make("service").pipe(
   Command.withSubcommands([serviceInstall, serviceUninstall, serviceRestart, serviceLogs]),
 );
 
+const mcp = Command.make("mcp").pipe(
+  Command.withDescription("Add, remove and list MCP servers, and sign in to them, as pi mcp does. pots mcp --help shows how."),
+);
+
 const admin = Command.make("admin").pipe(
   Command.withDescription("Windows: run a command as administrator, without Windows' prompt each time. pots admin --help shows how."),
 );
 
 const pots = Command.make("pots").pipe(
   Command.withDescription("Pots (pi-durable-bot): AI coworkers that live on this computer and work in your chat apps."),
-  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, updateCommand, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
+  Command.withSubcommands([initCommand, loginCommand, mcp, chatCommand, start, status, service, updateCommand, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
 );
 
 const presenter = CliOutput.layerPresenter({

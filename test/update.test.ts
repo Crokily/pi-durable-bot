@@ -18,6 +18,8 @@ const NEW = "0.9.12";
 let disk: string | undefined;
 let gateway: string | undefined;
 let newest: string;
+let next: string;
+let views: string[];
 let serviceInstalled: boolean;
 let restartWorks: boolean;
 let serviceRuns: string | undefined;
@@ -35,6 +37,8 @@ beforeEach(async () => {
   disk = OLD;
   gateway = OLD;
   newest = NEW;
+  next = "";
+  views = [];
   serviceInstalled = true;
   restartWorks = true;
   serviceRuns = undefined;
@@ -67,7 +71,11 @@ async function potsUpdate(asked?: string, folder = globalFolder): Promise<string
     npm: (args) => {
       if (args[0] === "root") return { ok: true, out: globalFolder };
       if (args[0] === "config") return { ok: true, out: join(args.at(-1)!, "etc", "npmrc") };
-      if (args[0] === "view") return { ok: newest !== "", out: newest };
+      if (args[0] === "view") {
+        views.push(args[1]!);
+        const tag = args[1] === "pi-durable-bot@next" ? next : args[1] === "pi-durable-bot@latest" ? newest : "";
+        return { ok: tag !== "", out: tag };
+      }
       installs.push([...args]);
       const stage = args[args.indexOf("--prefix") + 1]!;
       const version = args.at(-1)!.replace("pi-durable-bot@", "");
@@ -195,6 +203,17 @@ describe("pots update", () => {
     expect(disk).toBe("0.9.13");
   });
 
+  it("does not undo a move to the stable version that another update made while it worked", async () => {
+    disk = gateway = "0.9.13-next.42.gabcdef2";
+    next = "0.9.13-next.43.gabcdef3";
+    npmInstall = () => {
+      disk = "0.9.12";
+      return true;
+    };
+    expect(await potsUpdate()).toMatch(/^failed: Pots 0\.9\.13-next\.43\.gabcdef3 was not installed.*Pots 0\.9\.12 is installed/);
+    expect(disk).toBe("0.9.12");
+  });
+
   it("names the install line when no Pots runs any more", async () => {
     npmInstall = () => {
       disk = undefined;
@@ -228,6 +247,28 @@ describe("pots update", () => {
     serviceInstalled = false;
     expect(await potsUpdate()).toContain(`The gateway (process ${process.pid}) is not a service of this user`);
     expect([disk, restarts]).toEqual([NEW, 0]);
+  });
+
+  it("moves to the experimental builds with next, and then follows them, also past a stable version cut from an older commit", async () => {
+    next = "0.9.12-next.40.gabcdef0";
+    const moved = await potsUpdate("next");
+    expect(moved).toContain("From now on, pots update installs the newest experimental build.");
+    expect(moved).toContain(`The gateway runs Pots ${next}.`);
+
+    next = "0.9.12-next.41.gabcdef1";
+    newest = "0.9.12";
+    expect(await potsUpdate()).toContain(`The gateway runs Pots ${next}.`);
+    expect(views.at(-1)).toBe("pi-durable-bot@next");
+    expect(installs.at(-1)!.at(-1)).toBe(`pi-durable-bot@${next}`);
+  });
+
+  it("moves back to the stable version with stable, also when it is older, and says what is left out", async () => {
+    disk = gateway = "0.9.13-next.42.gabcdef2";
+    const back = await potsUpdate("stable");
+    expect(back).toContain(`Pots ${NEW}, the stable version, is older than 0.9.13-next.42.gabcdef2: what came after it is left out.`);
+    expect(back).toContain("From now on, pots update installs the newest stable version.");
+    expect(back).toContain(`The gateway runs Pots ${NEW}.`);
+    expect(views).toEqual(["pi-durable-bot@latest"]);
   });
 
   it("refuses a version that is not one", async () => {

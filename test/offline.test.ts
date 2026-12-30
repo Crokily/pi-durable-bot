@@ -28,12 +28,12 @@ const HOW: Record<string, Offline> = {
   meeting: {},
   slack: { secrets: { SLACK_APP_TOKEN: "xapp-1-A-1-a", SLACK_BOT_TOKEN: "xoxb-1-1-a" }, says: "A request error occurred: getaddrinfo EAI_AGAIN slack.com" },
   teams: { secrets: { CLIENT_ID: "1", CLIENT_SECRET: "x", TENANT_ID: "2" }, says: "Teams did not answer: network_error: Network request failed: fetch failed" },
-  telegram: { secrets: { TELEGRAM_BOT_TOKEN: "1:a" }, says: "Telegram getMe: Error: getaddrinfo EAI_AGAIN api.telegram.org" },
+  telegram: { secrets: { TELEGRAM_BOT_TOKEN: "1:a" }, says: "Telegram did not answer getMe: Error: getaddrinfo EAI_AGAIN api.telegram.org" },
   terminal: {},
   test: {},
   wechat: {
     secrets: { WECHAT_TOKEN: "x", WECHAT_BOT_ID: "b", WECHAT_USER_ID: "u", WECHAT_BASE_URL: "https://ilinkai.weixin.qq.com" },
-    says: "WeChat getupdates: Error: getaddrinfo EAI_AGAIN ilinkai.weixin.qq.com",
+    says: "WeChat did not answer getupdates: Error: getaddrinfo EAI_AGAIN ilinkai.weixin.qq.com",
     retriesItself: true,
   },
   whatsapp: {

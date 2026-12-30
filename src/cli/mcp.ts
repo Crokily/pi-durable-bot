@@ -1,5 +1,4 @@
 import { realpathSync } from "node:fs";
-import { Command } from "effect/cli";
 import { notOffered, piModule } from "../agent/models.ts";
 import { botPaths } from "../bot/definition.ts";
 import { botDir, listBots } from "./control.ts";
@@ -19,10 +18,6 @@ function isBotWorkspace(dir: string): boolean {
   const here = real(dir);
   return here !== undefined && listBots().some((id) => real(botPaths(botDir(id)).workspace) === here);
 }
-
-export const mcpCommand = Command.make("mcp").pipe(
-  Command.withDescription("Add, remove and list MCP servers, and sign in to them, as pi mcp does. pots mcp --help shows how."),
-);
 
 export async function runMcp(args: string[]): Promise<never> {
   const [{ getAgentDir, ProjectTrustStore }, { runMcpCommand }] = await Promise.all([

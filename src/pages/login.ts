@@ -563,7 +563,7 @@ export class BotLogins {
     for (const waiter of [...live.waiters]) waiter();
   }
 
-  #ask(live: Live, login: Running, shown: Question, signals: readonly AbortSignal[], literal = false): Promise<string> {
+  #ask(live: Live, login: Running, shown: Question, signals: readonly AbortSignal[]): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       waitsForPerson(this.#models(), login);
       const aborted = signals.find((signal) => signal.aborted);
@@ -578,7 +578,7 @@ export class BotLogins {
       for (const signal of signals) signal.addEventListener("abort", withdraw(signal), { once: true });
       const answer = (value: string) => {
         if (shown.type === "secret" || shown.type === "manual_code") login.typed.push(value);
-        resolve(literal ? literalKey(value) : value);
+        resolve(value);
       };
       login.question = { ...shown, resolve: answer, reject } as NonNullable<Running["question"]>;
       this.#bump(live);
@@ -596,8 +596,7 @@ export class BotLogins {
           if (shaped.options.length === 0) throw new Error(`${shaped.hidden.join(", ")} must be set up on the computer itself, not from a page.`);
           return this.#ask(live, login, { id, type: "select", message: clip(prompt.message), options: shaped.options, hidden: shaped.hidden }, signals);
         }
-        const literal = login.way === "api_key" && prompt.type === "secret";
-        return this.#ask(live, login, { id, type: prompt.type, message: clip(prompt.message), ...(prompt.placeholder ? { placeholder: clip(prompt.placeholder) } : {}) }, signals, literal);
+        return this.#ask(live, login, { id, type: prompt.type, message: clip(prompt.message), ...(prompt.placeholder ? { placeholder: clip(prompt.placeholder) } : {}) }, signals);
       },
       notify: (event: AuthEvent) => {
         const shown = showEvent(event, this.#clock());
@@ -641,7 +640,7 @@ export class BotLogins {
       await this.#checkReplaces(live, login);
       const before = await this.#storedLogin(login.provider);
       const deviceId = this.#options.deviceId ? await this.#options.deviceId() : undefined;
-      const interaction = login.way === "api_key" ? tryingKeys(models, login.provider, this.#interaction(live, login), await this.#defaultModel(login.provider), (model) => this.#trying(live, login, model)) : this.#interaction(live, login);
+      const interaction = login.way === "api_key" ? storedLiterally(tryingKeys(models, login.provider, this.#interaction(live, login), await this.#defaultModel(login.provider), (model) => this.#trying(live, login, model))) : this.#interaction(live, login);
       try {
         await models.login(login.provider, login.way, interaction, deviceId ? { getDeviceId: () => deviceId } : {});
       } catch (error) {
@@ -872,6 +871,16 @@ function noteText(row: LinkRow, outcome: Extract<Outcome, { ok: true }>, listed:
     listed && chat.length === 0 && judges.length === 0 ? "pi lists no model or judge for this login." : "",
   ];
   return parts.filter(Boolean).join(" ");
+}
+
+function storedLiterally(interaction: AuthInteraction): AuthInteraction {
+  return {
+    ...interaction,
+    prompt: async (prompt) => {
+      const answer = await interaction.prompt(prompt);
+      return prompt.type === "secret" ? literalKey(answer) : answer;
+    },
+  };
 }
 
 function abortError(signal: AbortSignal): Error {

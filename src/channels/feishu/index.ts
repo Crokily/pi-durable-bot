@@ -11,8 +11,8 @@ import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
 import { commentElements, type CommentNotice, commentNotice, type CommentRead, type CommentReply, commentText, commentTooLong, type DocComment, type DocFile, personsIn, sameWords } from "./comments.ts";
-import { notConnected } from "../../core/not-connected.ts";
-import { either, request, type TimeLimit, untilAnswer, within } from "../../core/request.ts";
+import { request, within } from "../../core/request.ts";
+import { ask } from "../ask.ts";
 
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
@@ -1452,84 +1452,52 @@ class FeishuChannel implements ChannelAdapter {
     const url = `${this.#base}/open-apis${path}${search.size ? `?${search}` : ""}`;
     const what = `${method} ${path}`;
     const ms = this.#requestMs + (options.form ? Math.ceil(formSize(options.form) * UPLOAD_MS_PER_BYTE) : 0);
-    const { limit, answered } = untilAnswer(ms, `no answer within ${Math.ceil(ms / 1000)} s`);
-    const stopping = this.#stopping.signal;
-    const signal = either(limit, stopping, options.signal);
-    let sent = false;
-    try {
-      return await read(await this.#tries(method, url, what, options, signal, (out) => (sent = out)));
-    } catch (error) {
-      if ((error instanceof FeishuError && !sent) || options.signal?.aborted) throw error;
-      const why = limit.aborted ? `Feishu ${what}: no answer within ${Math.ceil(ms / 1000)} s` : stopping.aborted ? `channel ${this.id} stopped` : error instanceof Error ? error.message : String(error);
-      throw method === "POST" && sent ? new Unclear(why, { cause: error }) : error instanceof FeishuError ? error : new NotSent(why, { cause: error });
-    } finally {
-      answered();
-    }
-  }
-
-  async #tries(
-    method: string,
-    url: string,
-    what: string,
-    options: { body?: unknown; form?: FormData; download?: boolean },
-    signal: TimeLimit,
-    sending: (out: boolean) => void,
-  ): Promise<Response> {
-    for (let attempt = 1; ; attempt++) {
-      signal.throwIfAborted();
-      const token = await abortable(this.#tenantToken(), signal);
-      let response: Response;
-      try {
-        sending(true);
-        response = await request(url, {
+    return ask({ platform: "Feishu", what, changes: method === "POST", ms, channel: this.id, stopping: this.#stopping.signal, signal: options.signal }, async ({ signal, send, again, unclear }) => {
+      for (let attempt = 1; ; attempt++) {
+        const token = await abortable(this.#tenantToken(), signal);
+        const response = await send(url, {
           method,
           headers: { authorization: `Bearer ${token}`, ...(options.body !== undefined ? { "content-type": "application/json; charset=utf-8" } : {}) },
           ...(options.form ? { body: options.form } : options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-          signal,
         });
-      } catch (error) {
-        if (signal.aborted) throw error;
-        sending(!notConnected(error));
-        throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`, { cause: error });
+        const type = response.headers.get("content-type") ?? "";
+        // A download that answers HTTP 200 is the file, with its type in Content-Type: https://open.feishu.cn/document/server-docs/im-v1/message/get-2
+        if (response.ok && (options.download || !type.includes("application/json"))) return read(response);
+        const text = await response.text().catch((error: unknown) => {
+          if (signal.aborted || response.ok) throw error;
+          return "";
+        });
+        let data: {
+          code?: number;
+          msg?: string;
+          error?: { troubleshooter?: string; field_violations?: { field?: string; description?: string }[]; helps?: { url?: string }[]; log_id?: string };
+        } = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          if (response.ok) throw new Error(`the answer is not whole JSON (${text.length} bytes)`);
+        }
+        if (response.ok && (data.code === 0 || data.code === undefined)) return read(new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers }));
+        const hints = [
+          ...(data.error?.field_violations ?? []).map((each) => `${each.field ?? "?"}: ${each.description ?? ""}`),
+          ...(data.error?.helps ?? []).flatMap((each) => (each.url ? [`help: ${each.url}`] : [])),
+          ...(data.error?.troubleshooter ? [`troubleshooter: ${data.error.troubleshooter}`] : []),
+        ];
+        const reset = Number(response.headers.get("x-ogw-ratelimit-reset") ?? response.headers.get("retry-after"));
+        const error = new FeishuError(what, response.status, data.code, data.msg ?? response.statusText, hints.length ? ` (${hints.join("; ")})` : "", Number.isFinite(reset) ? reset : undefined);
+        if (attempt === 1 && data.code !== undefined && TOKEN_CODES.has(data.code)) {
+          this.#token = undefined;
+          await again(0);
+          continue;
+        }
+        const limited = data.code === RATE_CODE || data.code === SEND_RATE_CODE || (response.status === 429 && data.code !== QUOTA_CODE);
+        if (attempt === 1 && limited && error.retryAfter !== undefined && error.retryAfter <= 5) {
+          await again(Math.max(error.retryAfter, 0.2) * 1000);
+          continue;
+        }
+        throw response.status >= 500 ? unclear(error) : error;
       }
-      const type = response.headers.get("content-type") ?? "";
-      // A download that answers HTTP 200 is the file, with its type in Content-Type: https://open.feishu.cn/document/server-docs/im-v1/message/get-2
-      if (response.ok && (options.download || !type.includes("application/json"))) return response;
-      const text = await response.text().catch((error: unknown) => {
-        if (signal.aborted || response.ok) throw error;
-        return "";
-      });
-      let data: {
-        code?: number;
-        msg?: string;
-        error?: { troubleshooter?: string; field_violations?: { field?: string; description?: string }[]; helps?: { url?: string }[]; log_id?: string };
-      } = {};
-      try {
-        data = text ? JSON.parse(text) : {};
-      } catch {
-        if (response.ok) throw new Error(`Feishu ${what}: the answer is not whole JSON (${text.length} bytes)`);
-      }
-      if (response.ok && (data.code === 0 || data.code === undefined)) return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
-      sending(response.status >= 500);
-      const hints = [
-        ...(data.error?.field_violations ?? []).map((each) => `${each.field ?? "?"}: ${each.description ?? ""}`),
-        ...(data.error?.helps ?? []).flatMap((each) => (each.url ? [`help: ${each.url}`] : [])),
-        ...(data.error?.troubleshooter ? [`troubleshooter: ${data.error.troubleshooter}`] : []),
-      ];
-      const reset = Number(response.headers.get("x-ogw-ratelimit-reset") ?? response.headers.get("retry-after"));
-      const error = new FeishuError(what, response.status, data.code, data.msg ?? response.statusText, hints.length ? ` (${hints.join("; ")})` : "", Number.isFinite(reset) ? reset : undefined);
-      if (attempt === 1 && data.code !== undefined && TOKEN_CODES.has(data.code)) {
-        this.#token = undefined;
-        continue;
-      }
-      const limited = data.code === RATE_CODE || data.code === SEND_RATE_CODE || (response.status === 429 && data.code !== QUOTA_CODE);
-      if (attempt === 1 && limited && error.retryAfter !== undefined && error.retryAfter <= 5) {
-        sending(false);
-        await sleep(Math.max(error.retryAfter, 0.2) * 1000, undefined, { signal });
-        continue;
-      }
-      throw error;
-    }
+    });
   }
 
   async #api(method: string, path: string, query: Record<string, string | number> = {}, options: { body?: unknown; form?: FormData; signal?: AbortSignal; whole?: boolean } = {}): Promise<unknown> {
@@ -1538,7 +1506,7 @@ class FeishuChannel implements ChannelAdapter {
       try {
         return (text ? JSON.parse(text) : {}) as { data?: unknown };
       } catch {
-        throw new Error(`Feishu ${method} ${path}: the answer is not whole JSON (${text.length} bytes)`);
+        throw new Error(`the answer is not whole JSON (${text.length} bytes)`);
       }
     });
     return options.whole ? data : (data.data ?? {});

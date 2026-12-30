@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { ADD_AGY, addLocalModel, aiChoices, type AIChoices, LOCAL_SERVERS, localProblem, serverModels } from "../agent/ai-choices.ts";
 import { modelRef } from "../agent/models.ts";
-import { createBot, firstWake, idFor, listBots } from "../bot/new-bot.ts";
+import { createBot, firstWake, idFor, listBots, nameProblem } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
 import { noConnection } from "../core/proxy.ts";
 import { safeReason } from "../core/safe-reason.ts";
@@ -19,8 +19,6 @@ export const SETUP_COOKIE = "pots_setup";
 export const SETUP_OWNER = "~setup";
 export const setupPaths = (home: string) => ({ dir: join(home, "setup"), db: join(home, "setup", "setup.sqlite") });
 export const setupTimes = { waitMs: 20_000 };
-
-const MAX_NAME = 80;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS setup_links (
@@ -111,13 +109,6 @@ export interface SetupOptions {
 }
 
 const chatToken = (path: string | null) => (path ? /\/c\/([A-Za-z0-9_-]+)\/$/.exec(path)?.[1] : undefined);
-
-function nameProblem(name: string): string | undefined {
-  if (!name) return "Give it a name.";
-  if (name.length > MAX_NAME) return `The name is longer than ${MAX_NAME} characters.`;
-  if (/[\u0000-\u001f\u007f]/.test(name)) return "The name must be on one line.";
-  return undefined;
-}
 
 export class SetupLinks {
   readonly #options: SetupOptions;

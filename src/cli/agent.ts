@@ -231,7 +231,7 @@ function duration(text: string) {
 }
 
 function time(text: string) {
-  const value = /^\d{12,}$/.test(text) ? Number(text) : Date.parse(text.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T"));
+  const value = /^\d{12,}$/.test(text) ? Number(text) : Date.parse(text.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T").replace(/^\d{4}-\d{2}-\d{2}$/, "$&T00:00"));
   if (!Number.isFinite(value)) return Effect.fail(userError(`bad time ${JSON.stringify(text)}; use for example "2026-10-28 09:00" (local time) or Unix ms`));
   return Effect.succeed(value);
 }

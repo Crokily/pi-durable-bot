@@ -705,6 +705,15 @@ describe("Teams: sending", () => {
       await expect(channel.call(`POST /v3/conversations/${CHAT}/activities`, { type: "message", text: "hi" })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
       expect(posts()).toBe(before + 1);
     }
+    for (const [method, route, params] of [
+      ["POST /v3/conversations", "/teams/v3/conversations", { isGroup: true, channelData: { channel: { id: CHANNEL } }, activity: { type: "message", text: "hi" } }],
+      [`graph:POST /chats/${CHAT}/messages`, "/graph/v1.0/chats/.*/messages", { body: { content: "hi" } }],
+      [`graph:POST /teams/${TEAM.aadGroupId}/channels/${CHANNEL}/messages/1731800000001/replies`, "/graph/v1.0/teams/.*/replies", { body: { content: "hi" } }],
+    ] as const) {
+      fake.route("POST", route, () => new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }));
+      await expect(channel.call(method, params)).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(fake.requested("POST", route)).toHaveLength(1);
+    }
     let tries = 0;
     fake.route("POST", "/teams/v3/conversations/.*/activities", () => (++tries < 2 ? new Reply(429, { error: { code: "TooManyRequests", message: "slow down" } }, { "retry-after": "0" }) : { id: "1731800000300" }));
     expect(await channel.call(`POST /v3/conversations/${CHAT}/activities`, { type: "message", text: "hi" })).toEqual({ id: "1731800000300" });

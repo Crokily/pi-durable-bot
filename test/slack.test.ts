@@ -1305,6 +1305,26 @@ describe("sending", () => {
     expect(await channel.call("chat.postMessage", { channel: GENERAL.id, text: "hello after the limit" })).toMatchObject({ ok: true });
     expect(fake.called("chat.postMessage")).toHaveLength(5);
     expect(await posted()).toEqual(["hello taken", "hello dropped", "hello after the limit"]);
+    for (const method of ["chat.postEphemeral", "chat.scheduleMessage"]) {
+      fake.fail(method, "dropped", 1);
+      await expect(channel.call(method, { channel: GENERAL.id, user: "U0ALICE", text: "hello", post_at: 2_000_000_000 })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(fake.called(method)).toHaveLength(1);
+    }
+  });
+
+  it("uploads a file from call again after a failure before Slack posts it, and posts it once when Slack may have taken the post", async () => {
+    const { fake, channel, dir } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    writeFileSync(join(dir, "report.txt"), "all green");
+    const upload = { channel_id: GENERAL.id, file: join(dir, "report.txt"), filename: "report.txt" };
+    for (const step of ["files.getUploadURLExternal", "upload"]) {
+      fake.fail(step, 502, 1);
+      expect(await channel.call("files.uploadV2", upload)).toMatchObject({ ok: true });
+    }
+    expect(fake.called("files.getUploadURLExternal")).toHaveLength(3);
+    expect(fake.called("files.completeUploadExternal")).toHaveLength(2);
+    fake.fail("files.completeUploadExternal", "dropped", 1);
+    await expect(channel.call("files.uploadV2", upload)).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+    expect(fake.called("files.completeUploadExternal")).toHaveLength(3);
   });
 
   it("posts a send once when Slack took it but its answer was lost, and again when Slack did not take it", async () => {

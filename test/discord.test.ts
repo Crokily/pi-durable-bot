@@ -823,6 +823,14 @@ describe("Discord channel", () => {
     answers.push(new Reply(429, { message: "You are being rate limited.", retry_after: 0, global: false }, { "retry-after": "0" }));
     expect(await channel.call("POST /channels/20/messages", { content: "hi again" })).toMatchObject({ content: "hi again" });
     expect(fake.requested("POST", "/channels/20/messages")).toHaveLength(4);
+    for (const [route, params] of [
+      ["/channels/30/threads", { name: "Plan", message: { content: "hi" } }],
+      ["/webhooks/40/a-token", { content: "hi" }],
+    ] as const) {
+      fake.route("POST", route, () => new Reply(502, { message: "Bad Gateway" }));
+      await expect(channel.call(`POST ${route}`, params)).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(fake.requested("POST", route)).toHaveLength(1);
+    }
     answers.push(new Reply(502, { message: "Bad Gateway" }));
     expect(await channel.call("GET /channels/20/pins", {})).toEqual([]);
     expect(fake.requested("GET", "/channels/20/pins")).toHaveLength(2);

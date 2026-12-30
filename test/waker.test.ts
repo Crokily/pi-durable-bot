@@ -875,6 +875,66 @@ describe("the judge", () => {
     );
   });
 
+  const inLongThread = Effect.gen(function* () {
+    const root = { ...message("general", "the plan"), message: "mem:#general/root" };
+    yield* logHappening(root);
+    const inThread = { thread: root.message, threadRoot: root.message };
+    for (let n = 1; n <= 30; n++) yield* logHappening({ ...message("general", `reply ${n} ${"x".repeat(200)}`), ...inThread });
+    const waker = yield* Waker;
+    yield* waker.add(yield* logHappening({ ...message("general", "one more"), ...inThread }));
+    yield* advance(3_000);
+  });
+  const newestOfThread = (input: JudgeInput) => {
+    const pane = input.threadPane!;
+    const texts = pane.replies.map((reply) => (reply as JudgeMessage).text!.split(" x")[0]);
+    const shown = texts.length;
+    return { first: (pane.firstMessage as JudgeMessage).text, notShown: pane.earlierRepliesNotShown, shown, texts, newest: [...Array.from({ length: 30 }, (_, i) => `reply ${i + 1}`), "one more"].slice(-shown) };
+  };
+
+  it.effect("judges a new message in a thread longer than its model takes by the thread's first message, how many replies it leaves out, and the newest", () => {
+    const asked: JudgeInput[] = [];
+    const judge = {
+      judge: async (input: JudgeInput): Promise<JudgeAnswer> => {
+        asked.push(input);
+        if (JSON.stringify(input).length > 4_000) throw new JudgeRefused('System One API error (400): {"detail":{"error_type":"max_tokens_exceeded"}}', true);
+        return { related: 0.1, respond: 0.1 };
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        yield* inLongThread;
+        assert.strictEqual(recorder.wakes.length, 0);
+        const { first, notShown, shown, texts, newest } = newestOfThread(asked.at(-1)!);
+        assert.strictEqual(first, "the plan");
+        assert.strictEqual(notShown, 31 - shown);
+        assert.deepStrictEqual(texts, newest);
+        assert.isTrue((asked.at(-1)!.threadPane!.replies.at(-1) as JudgeMessage).new);
+      }),
+    );
+  });
+
+  it.effect("is sent at once the thread's first message and as many of its newest replies as its model takes, by the judge's estimate, when the whole thread does not fit", () => {
+    const asked: JudgeInput[] = [];
+    const judge = {
+      fits: async (input: JudgeInput) => JSON.stringify(input).length <= 4_000,
+      judge: async (input: JudgeInput): Promise<JudgeAnswer> => (asked.push(input), { related: 0.9, respond: 0.9 }),
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        yield* inLongThread;
+        assert.strictEqual(asked.length, 1);
+        assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
+        const { first, notShown, shown, texts, newest } = newestOfThread(asked[0]!);
+        assert.strictEqual(first, "the plan");
+        assert.isAbove(shown, 1);
+        assert.strictEqual(notShown, 31 - shown);
+        assert.deepStrictEqual(texts, newest);
+      }),
+    );
+  });
+
   it.effect("is not asked again with the same input when what is too long is only the new events", () => {
     let asked = 0;
     const judge = {

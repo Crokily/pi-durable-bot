@@ -195,6 +195,7 @@ export class DiscordChannel implements ChannelAdapter {
   readonly #api: string;
   #client?: Client;
   #requests?: REST;
+  #postingRest?: REST;
   #typingRest?: REST;
   #sink?: ChannelSink;
   #botUserId?: string;
@@ -273,6 +274,7 @@ export class DiscordChannel implements ChannelAdapter {
     this.#client = client;
     this.#sink = sink;
     this.#requests = new REST({ api: this.#api, makeRequest: watchedRequest, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(token);
+    this.#postingRest = new REST({ api: this.#api, retries: 0, makeRequest: watchedRequest, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(token);
     this.#typingRest = new REST({ api: this.#api, retries: 0, rejectOnRateLimit: () => true, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(token);
     try {
       await client.login(token);
@@ -1126,8 +1128,17 @@ export class DiscordChannel implements ChannelAdapter {
     } else {
       const files = typeof file === "string" ? [{ name: basename(file), data: await readFile(expandHome(file)) }] : undefined;
       const posted = verb === "POST" ? /^\/channels\/(\d+)\/messages$/.exec(request.fullRoute)?.[1] : undefined;
-      if (posted) await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
-      result = await this.#rest.request({ ...request, body, ...(files ? { files } : {}) });
+      const asked = { ...request, body, ...(files ? { files } : {}) };
+      if (!posted) result = await this.#rest.request(asked);
+      else {
+        const rest = this.#postingRest;
+        if (!rest) throw new NotSent(`channel ${this.id} is not started`);
+        await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
+        const tries = { mayHaveGone: false };
+        result = await posting.run(tries, () => explained(rest.request(asked))).catch((error: unknown) => {
+          throw (tries.mayHaveGone ? Unclear : NotSent).from(error);
+        });
+      }
     }
     return result instanceof ArrayBuffer ? null : result;
   }

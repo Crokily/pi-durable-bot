@@ -128,15 +128,18 @@ const attempt = <R>(setUp: Effect.Effect<Outcome, Terminal.QuitError | ReturnTyp
   );
 
 export const usable = (models: Models) =>
-  Effect.promise(async () => ({
-    /*
-     * pi's ModelRuntime.getAvailable() with no provider returns the list of its last refresh that was not overtaken:
-     * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L361
-     * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L508-L509
-     */
-    models: (await models.getAvailableOfType("chat")).map((model) => `${model.provider}/${model.id}`),
-    judges: (await models.getAvailableOfType("classifier")).map((model) => `${model.provider}/${model.id}`),
-  }));
+  Effect.tryPromise({
+    try: async () => ({
+      /*
+       * pi's ModelRuntime.getAvailable() with no provider returns the list of its last refresh that was not overtaken:
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L361
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L508-L509
+       */
+      models: (await models.getAvailableOfType("chat")).map((model) => `${model.provider}/${model.id}`),
+      judges: (await models.getAvailableOfType("classifier")).map((model) => `${model.provider}/${model.id}`),
+    }),
+    catch: (error) => userError(`Pots could not read the models that pi can use: ${shownProblem(error instanceof Error ? error.message : String(error))}`),
+  });
 
 export const checkModel = (models: Models, model: string) =>
   Effect.gen(function* () {

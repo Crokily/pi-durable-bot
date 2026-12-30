@@ -47,6 +47,8 @@ Use an exact repository path. Add `-f ref=<branch, tag or full SHA>` to test ano
 
 To try the install on your computer, run `node scripts/install-test.ts --foreground`. It runs `pots start` instead of the service, with folders of its own.
 
+`npm run build` compiles `src/` to `dist/`, then `scripts/bundle.ts` packs `dist/cli/` with what it imports into a few files, because Node.js loads each file as a module of its own, and the hundreds of files that a `pots` command came to took over a second on Linux and seconds on Windows. pi's packages and the gateway (`dist/main.js`) stay files of their own: pi finds parts of itself by path. So a `pots` command that does not need pi imports it with `import()` where it is used; `test/bundle.test.ts` counts the files that some commands read. The licenses of the packages in the bundle go into `dist/cli/LICENSES.txt`; the build fails when `scripts/licenses.ts` does not know a package's license, or when no license or notice file in the package's folder has the word "copyright" and the phrases that `scripts/licenses.ts` expects for that license.
+
 Dependencies are pinned to exact versions. Dependabot (`.github/dependabot.yml`) opens pull requests for new versions, and CI tests them.
 
 UltraVNC, which Pots downloads on Windows for its own VNC server, is pinned in `src/windows/ultravnc.ts` by its address and SHA-256 values. To move to a new release, change them there, and try the service, a desktop page and the lock screen on a Windows computer.

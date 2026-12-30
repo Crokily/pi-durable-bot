@@ -19,12 +19,12 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
-import { notConnected } from "../../core/not-connected.ts";
-import { download, either, request, within } from "../../core/request.ts";
+import { download } from "../../core/request.ts";
+import { ask } from "../ask.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
 type TgMessage = TelegramMessage & {
@@ -796,19 +796,12 @@ class TelegramChannel implements ChannelAdapter {
     const json = !(params instanceof FormData);
     const total = ms + (json ? 0 : Math.ceil(formSize(params) * UPLOAD_MS_PER_BYTE));
     const deadline = Date.now() + total;
-    const timeout = within(total);
-    const stopping = this.#stopping.signal;
-    const signal = either(timeout, stopping, caller);
-    let reached = false;
-    try {
+    return ask({ platform: "Telegram", what: method, changes: !method.startsWith("get"), ms: total, channel: this.id, stopping: this.#stopping.signal, signal: caller }, async ({ signal, send, again, unclear }) => {
       for (let attempt = 1; ; attempt++) {
-        signal.throwIfAborted();
-        reached = true;
-        const response = await request(`${this.#apiUrl}/bot${this.#token}/${method}`, {
+        const response = await send(`${this.#apiUrl}/bot${this.#token}/${method}`, {
           method: "POST",
           ...(json ? { headers: { "content-type": "application/json" } } : {}),
           body: json ? JSON.stringify(params) : params,
-          signal,
         });
         const data = (await response.json().catch((error: unknown) => {
           if (signal.aborted) throw error;
@@ -820,27 +813,17 @@ class TelegramChannel implements ChannelAdapter {
           error_code?: number;
           parameters?: { retry_after?: number; migrate_to_chat_id?: number };
         };
-        reached = false;
         if (data.ok) return data.result as T;
         // A group that became a supergroup: its new ID is in parameters.migrate_to_chat_id (https://core.telegram.org/bots/api#responseparameters).
         const moved = data.parameters?.migrate_to_chat_id;
         const description = (data.description ?? `HTTP ${response.status}`) + (moved !== undefined ? `; its new address is ${this.place(String(moved))}` : "");
         const error = new TelegramError(method, data.error_code ?? response.status, description, data.parameters?.retry_after);
-        if (!retry || error.code !== 429 || error.retryAfter === undefined || error.retryAfter > 60 || attempt === 3 || Date.now() + error.retryAfter * 1000 > deadline) throw error;
-        await wait(error.retryAfter * 1000, undefined, { signal });
+        if (!retry || error.code !== 429 || error.retryAfter === undefined || error.retryAfter > 60 || attempt === 3 || Date.now() + error.retryAfter * 1000 > deadline) {
+          throw error.code >= 400 && error.code < 500 ? error : unclear(error);
+        }
+        await again(error.retryAfter * 1000);
       }
-    } catch (error) {
-      if (caller?.aborted) throw error;
-      const read = method.startsWith("get");
-      if (error instanceof TelegramError) throw read || (error.code >= 400 && error.code < 500) ? error : Unclear.from(error);
-      const why = timeout.aborted
-        ? `Telegram ${method}: no answer within ${Math.ceil(total / 1000)} s`
-        : stopping.aborted
-          ? `channel ${this.id} stopped`
-          : // fetch rejects with TypeError "fetch failed" and the network error as its cause (https://github.com/nodejs/undici/blob/v7.30.1/lib/web/fetch/index.js#L237).
-            `Telegram ${method}: ${String((error as { cause?: unknown }).cause ?? error)}`;
-      throw reached && !read && !notConnected(error) ? new Unclear(why, { cause: error }) : new NotSent(why, { cause: error });
-    }
+    });
   }
 }
 

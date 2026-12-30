@@ -680,7 +680,7 @@ describe("Teams: sending", () => {
     const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
     const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
     for (const [answer, said] of [
-      [NO_ANSWER, /^Error: Teams did not answer: .*; it may have gone through \(a message may have been sent\), so it was not sent again$/],
+      [NO_ANSWER, /^Error: Teams did not answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/],
       [DROPPED, /^Error: Teams did not answer: .*; it may have gone through \(a message may have been sent\), so it was not sent again$/],
       [new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }), /^Error: Teams answered 503: ServiceUnavailable: busy; it may have gone through \(a message may have been sent\), so it was not sent again$/],
     ] as const) {
@@ -1078,7 +1078,7 @@ describe("Teams: backfill", () => {
     const { channel, fake } = await connect({ endpoints: { token: () => new Promise<string>(() => {}), timeouts: { request: 200, retry: 500 } } });
     fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
     const started = Date.now();
-    await expect(channel.send(`teams:#${CHAT}`, "hi", "s1")).rejects.toThrow(/Teams did not answer: .*timeout.*gave up/);
+    await expect(channel.send(`teams:#${CHAT}`, "hi", "s1")).rejects.toThrow(/^Teams did not answer within 1 s; tried for \d+ s, then gave up$/);
     expect(Date.now() - started).toBeLessThan(3000);
     expect(fake.requests).toEqual([]);
   });
@@ -1132,7 +1132,7 @@ describe("Teams: backfill", () => {
     const already = gettings.length;
     const tries = [channel.send(`teams:#${CHAT}`, "one", "s1"), channel.send(`teams:#${CHAT}`, "two", "s2"), channel.call("graph:GET /me", {})];
     const ended = await Promise.allSettled(tries);
-    expect(ended.map((each) => each.status === "rejected" && /did not answer: .*gave up/.test(String(each.reason)))).toEqual([true, true, true]);
+    expect(ended.map((each) => each.status === "rejected" && /did not answer within 1 s; tried for \d+ s, then gave up$/.test(String(each.reason)))).toEqual([true, true, true]);
     const started = gettings.slice(already);
     expect(started.map((each) => each.scope.includes("graph") ? "graph" : "bot").sort()).toEqual(["bot", "graph"]);
     await channel.stop();

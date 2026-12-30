@@ -369,6 +369,45 @@ describe("buttons and forms", () => {
     expect(await channel.translate(events[0]!.raw)).toMatchObject([{ text: 'clicked button "Test" (action_id deploy:test, value test)', raw: { actions: [test] } }]);
   });
 
+  it("posts a bot's choices as single-use buttons under its text; the first press names the choice and marks the message, which keeps its whole text in the log", async () => {
+    const { fake, channel, events, sink, receive } = await connect();
+    const presses = trackPresses(sink);
+    const text = "**要你定的只有一件**：发不发？\n\n1. 先看 <slack:@U0BOB> 的[页面](https://pots.sh/p)\n2. 再回我";
+    const sent = await channel.send("slack:#C0GENERAL", text, "tool:1", undefined, ["发", "改一下", "不发"]);
+    const posted = fake.called("chat.postMessage").at(-1)!.params;
+    const body = { type: "markdown", text: "**要你定的只有一件**：发不发？\n\n1. 先看 <@U0BOB> 的[页面](https://pots.sh/p)\n2. 再回我" };
+    const choice = (n: number, label: string) => ({ type: "button", action_id: `once:choice:${n}`, text: { type: "plain_text", text: label, emoji: true } });
+    expect(JSON.parse(posted.blocks!)).toEqual([body, { type: "actions", elements: [choice(1, "发"), choice(2, "改一下"), choice(3, "不发")] }]);
+    expect(posted).toMatchObject({ channel: GENERAL.id, metadata: JSON.stringify({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: "tool:1" } }) });
+    const whole = "**要你定的只有一件**：发不发？\n\n1. 先看 @Bob Jones 的[页面](https://pots.sh/p)\n2. 再回我";
+    expect(await channel.translate(JSON.parse(JSON.stringify(sent.raw)))).toMatchObject([{ kind: "message", message: sent.message, sendId: "tool:1", text: whole }]);
+
+    const original = (sent.raw as { message: Record<string, any> }).message;
+    const press = (label: string, n: number) => fake.send("interactive", { ...click([{ ...button(`once:choice:${n}`, label), block_id: "x" }]), container: { type: "message", message_ts: original.ts, channel_id: GENERAL.id, is_ephemeral: false }, message: original });
+    const first = press("改一下", 2);
+    await until(() => fake.acked(first) && fake.called("chat.update").length === 1);
+    const second = press("不发", 3);
+    await until(() => fake.acked(second));
+    expect(presses).toEqual([sent.message, sent.message]);
+    expect(fake.called("chat.update")).toHaveLength(1);
+    expect(JSON.parse(fake.called("chat.update")[0]!.params.blocks!)).toEqual([body, { type: "context", elements: [{ type: "plain_text", text: "✓ 改一下 —" }, { type: "mrkdwn", text: "<@U0ALICE>" }] }]);
+    expect(await channel.translate(events[0]!.raw)).toMatchObject([{ kind: "interaction", message: sent.message, person: { address: "slack:@U0ALICE" }, text: 'clicked button "改一下" (action_id choice:2)' }]);
+    const marked = fake.called("chat.update")[0]!.params;
+    const changed = { type: "message", subtype: "message_changed", hidden: true, channel: GENERAL.id, channel_type: "channel", ts: "1793080400.000100", event_ts: "1793080400.000100",
+      message: { ...original, text: marked.text, blocks: JSON.parse(marked.blocks!), edited: { user: BOT.user_id, ts: "1793080400.000000" } }, previous_message: original };
+    expect(await receive(changed)).toMatchObject([{ kind: "edit", message: sent.message, text: whole }]);
+  });
+
+  it("says why it cannot show choices as buttons: more than 25, or one over 75 characters", async () => {
+    const { channel } = await connect();
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `choice ${i + 1}`);
+    expect(channel.buttons!("slack:#C0GENERAL", many(25))).toBe(true);
+    expect(channel.buttons!("slack:#C0GENERAL", ["发", "好".repeat(75)])).toBe(true);
+    const why = "Slack shows at most 25 buttons of at most 75 characters";
+    expect(channel.buttons!("slack:#C0GENERAL", many(26))).toBe(why);
+    expect(channel.buttons!("slack:#C0GENERAL", ["发", "好".repeat(76)])).toBe(why);
+  });
+
   it("says which button was clicked or what was chosen in a menu, and opens no form", async () => {
     const { fake, channel, events } = await connect();
     const sent = fake.send("interactive", click([button("deploy:test", "Test environment", "test")]));

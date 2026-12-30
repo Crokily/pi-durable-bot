@@ -9,6 +9,7 @@ import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 import type { ConnectionChange } from "../../core/channel.ts";
+import { type Choices, choiceId } from "../../core/choices.ts";
 import { FLOW, type MarkdownNode } from "../markdown.ts";
 
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
@@ -258,6 +259,22 @@ export class GatewaySlackAdapter extends SlackAdapter {
 
   postWithSendId(threadId: string, markdown: string, sendId: string) {
     return asPost({ left: false }, () => pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, () => this.postMessage(threadId, { markdown })));
+  }
+
+  /** Slack takes markdown_text without blocks only, so the text goes in a markdown block: https://docs.slack.dev/reference/block-kit/blocks/markdown-block */
+  postWithButtons(threadId: string, channel: string, threadTs: string | undefined, markdown: string, choices: Choices, sendId: string) {
+    const blocks = [
+      { type: "markdown", text: convertEmojiPlaceholders(markdown, "slack") },
+      { type: "actions", elements: choices.map((label, index) => ({ type: "button", action_id: choiceId(index), text: { type: "plain_text", text: label, emoji: true } })) },
+    ];
+    const text = this.formatConverter.toResponseUrlText({ markdown });
+    return asPost({ left: false }, () =>
+      pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, async () => {
+        const options = { channel, ...(threadTs ? { thread_ts: threadTs } : {}), text, blocks, unfurl_links: false, unfurl_media: false };
+        const result = await this._client.chat.postMessage(await this.withToken(options));
+        return { id: result.ts!, threadId, raw: result };
+      }),
+    );
   }
 
   translate(event: SlackEvent): Promise<Message<unknown>> {

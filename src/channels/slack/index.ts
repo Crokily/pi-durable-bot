@@ -25,7 +25,8 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, nestedOf, NotSent, quietLogger, Unclear } from "../../core/channel.ts";
+import { type AutomaticLine, beforePost, nestedOf, NotSent, quietLogger, Unclear } from "../../core/channel.ts";
+import type { Choices } from "../../core/choices.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { download } from "../../core/request.ts";
@@ -89,6 +90,10 @@ const JOIN_NOTICE = "channel_join";
 const HISTORY_PAGE = 999;
 /** Slack's limit for markdown_text, in which the channel posts: https://docs.slack.dev/reference/methods/chat.postMessage */
 const MAX_LENGTH = 12_000;
+/** An actions block holds at most 25 elements: https://docs.slack.dev/reference/block-kit/blocks/actions-block */
+const MAX_BUTTONS = 25;
+/** A button's text has at most 75 characters: https://docs.slack.dev/reference/block-kit/block-elements/button-element */
+const MAX_LABEL = 75;
 
 type WebClientOptions = NonNullable<NonNullable<ConstructorParameters<typeof GatewaySlackAdapter>[0]>["webClientOptions"]>;
 
@@ -798,18 +803,23 @@ class SlackChannel implements ChannelAdapter {
     return refusal(this.#outgoing(text));
   }
 
-  send(to: Address, text: string, sendId: string): Promise<SentMessage> {
-    return explained(this.#send(to, text, sendId));
+  buttons(_to: Address, choices: Choices): true | string {
+    if (choices.length <= MAX_BUTTONS && choices.every((choice) => [...choice].length <= MAX_LABEL)) return true;
+    return `Slack shows at most ${MAX_BUTTONS} buttons of at most ${MAX_LABEL} characters`;
   }
 
-  async #send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  send(to: Address, text: string, sendId: string, _line?: AutomaticLine, choices?: Choices): Promise<SentMessage> {
+    return explained(this.#send(to, text, sendId, choices));
+  }
+
+  async #send(to: Address, text: string, sendId: string, choices?: Choices): Promise<SentMessage> {
     const markdown = this.#outgoing(text);
     const refused = refusal(markdown);
     if (refused) throw new NotSent(refused);
     if (!this.#sdk) throw new NotSent(`channel ${this.id} is not connected yet`);
     const { channel, threadTs } = await beforePost(() => explained(this.#target(to)));
     await this.#sink?.sending(this.place(channel));
-    const posted = await this.#post(channel, threadTs, markdown, sendId);
+    const posted = await this.#post(channel, threadTs, markdown, sendId, choices);
     if ("place" in posted) return posted;
     const response = posted.raw as { channel?: string; message?: SlackMessage };
     const message: SlackMessage = {
@@ -820,7 +830,7 @@ class SlackChannel implements ChannelAdapter {
     return { message: this.message(channel, message.ts!), place: this.place(channel), raw: { source: "sent", channel, message } satisfies Raw };
   }
 
-  async #post(channel: string, threadTs: string | undefined, markdown: string, sendId: string) {
+  async #post(channel: string, threadTs: string | undefined, markdown: string, sendId: string, choices?: Choices) {
     const { retries = 10, factor = 2, minTimeout = 1_000, maxTimeout = Number.POSITIVE_INFINITY, maxRetryTime = Number.POSITIVE_INFINITY, randomize = false } =
       this.#requests.retryConfig;
     const started = Date.now();
@@ -833,7 +843,8 @@ class SlackChannel implements ChannelAdapter {
           if (found) return found;
           unclear = false;
         }
-        return await this.#sdk!.postWithSendId(this.#sdk!.threadIdFor(channel, threadTs), markdown, sendId);
+        const threadId = this.#sdk!.threadIdFor(channel, threadTs);
+        return await (choices ? this.#sdk!.postWithButtons(threadId, channel, threadTs, markdown, choices, sendId) : this.#sdk!.postWithSendId(threadId, markdown, sendId));
       } catch (error) {
         if (!unclear) {
           const code = (error as { code?: string } | undefined)?.code;

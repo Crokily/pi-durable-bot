@@ -632,8 +632,8 @@ describe("Feishu channel: choices", () => {
       }),
     );
     const choices = ["发", "改一下", "不发"];
-    expect(channel.buttons!(chat, choices)).toBe(true);
-    expect(channel.buttons!(`feishu:@${ALICE}`, choices)).toBe(true);
+    expect(channel.buttons!(chat, "Which?", choices)).toBe(true);
+    expect(channel.buttons!(`feishu:@${ALICE}`, "Which?", choices)).toBe(true);
     const sent = await channel.send(chat, "Post it?\nAsk <feishu:@ou_bob> first.", "send-c", undefined, choices);
     const [request] = fake.requested("POST", "/im/v1/messages");
     expect(request!.body).toMatchObject({ receive_id: GROUP, msg_type: "interactive" });
@@ -673,16 +673,17 @@ describe("Feishu channel: choices", () => {
     expect(await channel.translate({ source: "history", message: edited })).toMatchObject([{ kind: "edit", message: sent.message, text: "Post it?\n[button: 发]\n[button: ✓ 不发 — Alice]" }]);
   });
 
-  it("says why choices go as a numbered list: a document comment, or more buttons, longer labels or more bytes than a card holds; and counts the buttons in a message's size", async () => {
+  it("says why choices go as a numbered list: a document comment, more buttons or longer labels than a card holds, or a message they would take past 30 KB; and counts the buttons in a message's size", async () => {
     const { channel, fake } = await connect();
-    expect(channel.buttons!(`${DOC_PLACE}/c1`, ["yes", "no"])).toBe("a Feishu document comment has no buttons");
-    const reason = "a Feishu card holds at most 66 buttons, each of at most 100 characters, and 30 KB in all";
+    expect(channel.buttons!(`${DOC_PLACE}/c1`, "Which?", ["yes", "no"])).toBe("a Feishu document comment has no buttons");
+    const reason = "a Feishu card holds at most 66 buttons, each of at most 100 characters";
+    const tooLarge = "with the buttons, the message would pass Feishu's 30 KB";
     const most = Array.from({ length: 66 }, (_, index) => `choice ${index + 1}`);
-    expect(channel.buttons!(chat, most)).toBe(true);
-    expect(channel.buttons!(chat, [...most, "one more"])).toBe(reason);
-    expect(channel.buttons!(chat, ["x".repeat(100)])).toBe(true);
-    expect(channel.buttons!(chat, ["x".repeat(101)])).toBe(reason);
-    expect(channel.buttons!(chat, Array.from({ length: 60 }, (_, index) => `${index}${"字".repeat(90)}`))).toBe(reason);
+    expect(channel.buttons!(chat, "Which?", most)).toBe(true);
+    expect(channel.buttons!(chat, "Which?", [...most, "one more"])).toBe(reason);
+    expect(channel.buttons!(chat, "Which?", ["x".repeat(100)])).toBe(true);
+    expect(channel.buttons!(chat, "Which?", ["x".repeat(101)])).toBe(reason);
+    expect(channel.buttons!(chat, "Which?", Array.from({ length: 60 }, (_, index) => `${index}${"字".repeat(90)}`))).toBe(tooLarge);
 
     await channel.send(chat, "Which?", "send-most", undefined, most);
     const tagged = (node: unknown): number =>
@@ -692,6 +693,8 @@ describe("Feishu channel: choices", () => {
 
     const long = "字".repeat(9_000);
     expect(channel.checkText!(chat, long)).toBeUndefined();
+    expect(channel.buttons!(chat, long, ["yes", "no"])).toBe(true);
+    expect(channel.buttons!(chat, long, most)).toBe(tooLarge);
     expect(channel.checkText!(chat, long, undefined, most)).toMatch(/at most 30 KB.*Send it in parts/);
   });
 });

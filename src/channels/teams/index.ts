@@ -991,8 +991,9 @@ export class TeamsChannel implements ChannelAdapter {
     }
   }
 
-  buttons(_to: Address, choices: Choices): true | string {
-    return choices.length <= MAX_BUTTONS ? true : `Teams shows at most ${MAX_BUTTONS} buttons on a card`;
+  buttons(_to: Address, text: string, choices: Choices): true | string {
+    if (choices.length > MAX_BUTTONS) return `Teams shows at most ${MAX_BUTTONS} buttons on a card`;
+    return refusal(this.#outgoing(text).text, choiceCard(choices)) ? `with the buttons, the message would pass Teams' ${MAX_BYTES} bytes` : true;
   }
 
   checkText(_to: Address, text: string, _line?: AutomaticLine, choices?: Choices): string | undefined {

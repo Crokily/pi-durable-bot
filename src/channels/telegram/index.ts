@@ -625,7 +625,7 @@ class TelegramChannel implements ChannelAdapter {
     return tooLong(richLength(this.#outgoing(text)), MAX_RICH);
   }
 
-  buttons(_to: Address, choices: Choices): true | string {
+  buttons(_to: Address, _text: string, choices: Choices): true | string {
     if (choices.length > MAX_BUTTONS) return `Telegram shows at most ${MAX_BUTTONS} buttons under a message`;
     const bytes = Buffer.byteLength(JSON.stringify(keyboard(choices)));
     return bytes > MAX_MARKUP_BYTES ? `Telegram takes at most ${MAX_MARKUP_BYTES / 1000} KB of buttons under a message, and these come to ${(bytes / 1000).toFixed(1)} KB` : true;

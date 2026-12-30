@@ -803,7 +803,7 @@ class SlackChannel implements ChannelAdapter {
     return refusal(this.#outgoing(text));
   }
 
-  buttons(_to: Address, choices: Choices): true | string {
+  buttons(_to: Address, _text: string, choices: Choices): true | string {
     if (choices.length <= MAX_BUTTONS && choices.every((choice) => [...choice].length <= MAX_LABEL)) return true;
     return `Slack shows at most ${MAX_BUTTONS} buttons of at most ${MAX_LABEL} characters`;
   }

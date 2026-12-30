@@ -114,7 +114,7 @@ export class Outbox extends Context.Service<
           let shown = record ? choicesOf(record).choices : undefined;
           let words = record?.text ?? text;
           if (!record && choices?.length) {
-            const fit = yield* platform(adapter.id, async () => adapter.buttons?.(to, choices) ?? NO_BUTTONS);
+            const fit = yield* platform(adapter.id, async () => adapter.buttons?.(to, text, choices) ?? NO_BUTTONS);
             shown = fit === true ? { as: "buttons", choices } : { as: "list", why: fit };
             if (shown.as === "list") words = withNumbers(text, choices);
           }

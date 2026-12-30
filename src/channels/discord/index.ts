@@ -1006,7 +1006,7 @@ export class DiscordChannel implements ChannelAdapter {
     return refusal(outgoing(this.id, text));
   }
 
-  buttons(_to: Address, choices: Choices): true | string {
+  buttons(_to: Address, _text: string, choices: Choices): true | string {
     return choices.length <= ROWS_MAX * BUTTONS_IN_ROW && choices.every((choice) => [...choice].length <= BUTTON_LABEL_MAX)
       ? true
       : `Discord shows at most ${ROWS_MAX * BUTTONS_IN_ROW} buttons of at most ${BUTTON_LABEL_MAX} characters`;

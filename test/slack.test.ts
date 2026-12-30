@@ -396,11 +396,11 @@ describe("buttons and forms", () => {
   it("says why it cannot show choices as buttons: more than 25, or one over 75 characters", async () => {
     const { channel } = await connect();
     const many = (n: number) => Array.from({ length: n }, (_, i) => `choice ${i + 1}`);
-    expect(channel.buttons!("slack:#C0GENERAL", many(25))).toBe(true);
-    expect(channel.buttons!("slack:#C0GENERAL", ["发", "好".repeat(75)])).toBe(true);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", many(25))).toBe(true);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", ["发", "好".repeat(75)])).toBe(true);
     const why = "Slack shows at most 25 buttons of at most 75 characters";
-    expect(channel.buttons!("slack:#C0GENERAL", many(26))).toBe(why);
-    expect(channel.buttons!("slack:#C0GENERAL", ["发", "好".repeat(76)])).toBe(why);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", many(26))).toBe(why);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", ["发", "好".repeat(76)])).toBe(why);
   });
 
   it("says which button was clicked or what was chosen in a menu, and opens no form", async () => {

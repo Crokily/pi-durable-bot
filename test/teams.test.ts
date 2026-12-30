@@ -823,7 +823,7 @@ describe("Teams: choices", () => {
     const { sockets, channel, fake } = await connect();
     await sockets.send(activity({ id: "1731800000003", from: BOB }));
     fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000100" }));
-    expect(channel.buttons(`teams:#${CHAT}`, choices)).toBe(true);
+    expect(channel.buttons(`teams:#${CHAT}`, "Which?", choices)).toBe(true);
     const sent = await channel.send(`teams:#${CHAT}`, `${ask} <teams:@aad-bob>`, "s1", undefined, choices);
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")[0]!.body).toEqual({
       type: "message",
@@ -835,13 +835,14 @@ describe("Teams: choices", () => {
     expect(await channel.translate(sent.raw)).toMatchObject([{ kind: "message", fromMe: true, sendId: "s1", text: `${ask} <teams:@aad-bob>` }]);
   });
 
-  it("says why more than 6 go as a numbered list, and counts the buttons in Teams' size of a message", async () => {
+  it("says why more than 6, or buttons that would take the message past Teams' size, go as a numbered list, and counts the buttons in that size", async () => {
     const { channel, fake } = await connect();
     const seven = ["1", "2", "3", "4", "5", "6", "7"];
-    expect(channel.buttons(`teams:#${CHAT}`, seven.slice(0, 6))).toBe(true);
-    expect(channel.buttons(`teams:#${CHAT}`, seven)).toBe("Teams shows at most 6 buttons on a card");
+    expect(channel.buttons(`teams:#${CHAT}`, "Which?", seven.slice(0, 6))).toBe(true);
+    expect(channel.buttons(`teams:#${CHAT}`, "Which?", seven)).toBe("Teams shows at most 6 buttons on a card");
     const near = "x".repeat(27_900);
     expect(channel.checkText(`teams:#${CHAT}`, near)).toBeUndefined();
+    expect(channel.buttons(`teams:#${CHAT}`, near, choices)).toBe("with the buttons, the message would pass Teams' 28000 bytes");
     expect(channel.checkText(`teams:#${CHAT}`, near, undefined, choices)).toMatch(/^Teams allows about 28000 bytes in one message; this one has \d+, its buttons included\./);
     await expect(channel.send(`teams:#${CHAT}`, near, "s1", undefined, choices)).rejects.toThrow(/its buttons included/);
     expect(fake.requests).toEqual([]);

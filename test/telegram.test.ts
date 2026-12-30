@@ -960,7 +960,7 @@ describe("choices", () => {
   it("puts the choices as buttons under the message, short ones in one row, also where the chat takes only a plain message", async () => {
     await channel.start(sink());
     const choices = ["发", "改一下", "不发"];
-    expect(channel.buttons!("telegram:#111", choices)).toBe(true);
+    expect(channel.buttons!("telegram:#111", "Which?", choices)).toBe(true);
     await channel.send("telegram:#111", "发吗？", "s1", undefined, choices);
     expect(methods("sendRichMessage")[0]!.params).toEqual({ chat_id: "111", rich_message: { markdown: "发吗？" }, reply_markup: { inline_keyboard: [buttons(...choices)] } });
 
@@ -979,10 +979,10 @@ describe("choices", () => {
   it("gives Telegram's limit as the reason past 100 buttons or 10 KB of them, so the core lists them in the text", async () => {
     await channel.start(sink());
     const options = (count: number) => Array.from({ length: count }, (_, index) => `option ${index + 1}`);
-    expect(channel.buttons!("telegram:#111", options(100))).toBe(true);
-    expect(channel.buttons!("telegram:#111", options(101))).toBe("Telegram shows at most 100 buttons under a message");
-    expect(channel.buttons!("telegram:#111", ["好".repeat(3_000)])).toBe(true);
-    expect(channel.buttons!("telegram:#111", ["好".repeat(3_400), "不好"])).toMatch(/^Telegram takes at most 10 KB of buttons under a message, and these come to 10\.\d KB$/);
+    expect(channel.buttons!("telegram:#111", "Which?", options(100))).toBe(true);
+    expect(channel.buttons!("telegram:#111", "Which?", options(101))).toBe("Telegram shows at most 100 buttons under a message");
+    expect(channel.buttons!("telegram:#111", "Which?", ["好".repeat(3_000)])).toBe(true);
+    expect(channel.buttons!("telegram:#111", "Which?", ["好".repeat(3_400), "不好"])).toMatch(/^Telegram takes at most 10 KB of buttons under a message, and these come to 10\.\d KB$/);
   });
 
   it("wakes on the first press with the choice's label, also when Telegram leaves the message out, marks the message with it, logs a later press without a wake, and keeps the whole text", async () => {

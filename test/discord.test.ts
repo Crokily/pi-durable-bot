@@ -684,11 +684,11 @@ describe("Discord channel", () => {
   it("says why choices cannot be buttons past Discord's 25 buttons of 80 characters", async () => {
     const { channel } = await connect();
     const many = Array.from({ length: 25 }, (_, index) => `choice ${index + 1}`);
-    expect(channel.buttons("discord:#20", many)).toBe(true);
-    expect(channel.buttons("discord:@200", ["好".repeat(80), "x".repeat(80)])).toBe(true);
+    expect(channel.buttons("discord:#20", "Which?", many)).toBe(true);
+    expect(channel.buttons("discord:@200", "Which?", ["好".repeat(80), "x".repeat(80)])).toBe(true);
     const why = "Discord shows at most 25 buttons of at most 80 characters";
-    expect(channel.buttons("discord:#20", [...many, "choice 26"])).toBe(why);
-    expect(channel.buttons("discord:#20/501", ["ok", "x".repeat(81)])).toBe(why);
+    expect(channel.buttons("discord:#20", "Which?", [...many, "choice 26"])).toBe(why);
+    expect(channel.buttons("discord:#20/501", "Which?", ["ok", "x".repeat(81)])).toBe(why);
   });
 
   it("wakes on the first press of a choice with its label, marks it, answers a later press with an ack, and keeps the whole text in the log", async () => {

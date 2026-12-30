@@ -217,7 +217,7 @@ export interface ChannelAdapter {
   translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
   send(to: Address, text: string, sendId: string, line?: AutomaticLine, choices?: Choices): Promise<SentMessage>;
   checkText?(to: Address, text: string, line?: AutomaticLine, choices?: Choices): string | undefined | Promise<string | undefined>;
-  buttons?(to: Address, choices: Choices): true | string;
+  buttons?(to: Address, text: string, choices: Choices): true | string;
   findSent?(to: Address, sendId: string, since: number, text?: string, ofOtherSends?: ReadonlySet<Address>): Promise<SentMessage | undefined>;
   canFindSent?(to: Address): boolean;
   readonly repeatsDroppedFor?: number;

@@ -1053,10 +1053,10 @@ class FeishuChannel implements ChannelAdapter {
     await sink.receive(id, { source: "history", message: full } satisfies Raw);
   }
 
-  buttons(to: Address, choices: Choices): true | string {
+  buttons(to: Address, text: string, choices: Choices): true | string {
     if ("doc" in this.#parse(to)) return "a Feishu document comment has no buttons";
-    const fit = choices.length <= MAX_BUTTONS && choices.every((choice) => choice.length <= MAX_BUTTON_TEXT) && !tooLarge(this.#body("", choices));
-    return fit ? true : `a Feishu card holds at most ${MAX_BUTTONS} buttons, each of at most ${MAX_BUTTON_TEXT} characters, and 30 KB in all`;
+    if (choices.length > MAX_BUTTONS || choices.some((choice) => choice.length > MAX_BUTTON_TEXT)) return `a Feishu card holds at most ${MAX_BUTTONS} buttons, each of at most ${MAX_BUTTON_TEXT} characters`;
+    return tooLarge(this.#body(text, choices)) ? "with the buttons, the message would pass Feishu's 30 KB" : true;
   }
 
   checkText(to: Address, text: string, line?: AutomaticLine, choices?: Choices): string | undefined {

@@ -10,7 +10,7 @@ import { firstWake, idFor, makerOf, nameProblem } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
 import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.ts";
-import { hasDesktop, onceDownloaded, openLink, qrCode } from "./page-link.ts";
+import { hasDesktop, offerLan, onceDownloaded, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
 import { failIfNodeMisreads } from "./misread-folder.ts";
@@ -110,7 +110,7 @@ const onPage = (input: { system: boolean; link: boolean; interactive: boolean })
     if (problem) return problem;
     const where = input.link ? "remote" : hasDesktop() ? "local" : yield* askWhere();
     if (where === "terminal") return false;
-    const made = yield* setupLink(where, input.interactive);
+    const made = yield* setupLink(where);
     if (made === "terminal") return false;
     if (typeof made === "string") return { reason: made } satisfies NoPage;
     yield* showLink(made, where === "local");
@@ -202,7 +202,7 @@ interface MadeLink {
   unconfirmed?: true;
 }
 
-const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
+const setupLink = (where: Exclude<Where, "terminal">) =>
   Effect.gen(function* () {
     const w = words();
     if (where === "remote") {
@@ -213,9 +213,9 @@ const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
       const answer = yield* onceDownloaded(gatewayCall("POST", "/setup/link", { local: false, language: language() }));
       if (answer.ok) return answer.result as MadeLink;
       const error = answer.why === "refused" ? answer.error : answer.why;
-      if (!facts.lan || answer.why !== "refused" || answer.code !== "address" || !interactive) return error;
-      yield* Console.log(w.linkFailed(error));
-      const lan = yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false, ...confirmWords(w) }));
+      if (answer.why !== "refused" || answer.code !== "address") return error;
+      const lan = yield* offerLan(facts.lan, error);
+      if (lan === undefined) return error;
       if (!lan) return "terminal";
       return yield* linkHere(false);
     }

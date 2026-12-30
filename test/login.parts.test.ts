@@ -15,7 +15,7 @@ import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, optionsF
 import { BotPages } from "../src/pages/store.ts";
 import { aiChoices } from "../src/agent/ai-choices.ts";
 import { Availability } from "../src/agent/availability.ts";
-import { signIn } from "../src/cli/ai.ts";
+import { signIn, usable } from "../src/cli/ai.ts";
 import { words } from "../src/cli/words.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -593,7 +593,7 @@ describe("pots login with an API key that pi saved but could not synchronize", (
     expect((await models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-good-1");
   });
 
-  it("says that the key is saved and what failed when its models cannot be read, and does not crash", async () => {
+  it("says that the key is saved and what failed when its models cannot be read, and pots login ends without a crash", async () => {
     const dir = temp();
     const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json"), refreshOnCreate: false });
     for (const provider of providers(new FakeSite())) {
@@ -634,6 +634,9 @@ describe("pots login with an API key that pi saved but could not synchronize", (
     expect(said).toContain(words().signInDone);
     expect(said.filter((text) => text.includes(saved!) && text.includes("the model list did not load"))).toHaveLength(1);
     expect(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"))["fake-key"]).toEqual({ type: "api_key", key: "sk-good-1" });
+    const listed = await Effect.runPromiseExit(usable(models));
+    expect(Exit.isFailure(listed) && Cause.hasDies(listed.cause)).toBe(false);
+    expect(Exit.isFailure(listed) && (Cause.squash(listed.cause) as Error).message).toContain("the model list did not load");
   });
 });
 

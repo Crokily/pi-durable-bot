@@ -78,6 +78,7 @@ interface TidyHost {
   paths: BotPaths;
   section: string;
   definition(): BotDefinition;
+  thinking(): BotDefinition["thinking"];
   print: Print;
 }
 
@@ -109,15 +110,15 @@ export class TidyWatch {
   }
 
   async #look(): Promise<void> {
-    const { sql, agent, paths, definition, print } = this.#host;
-    const { settings, thinking } = definition();
+    const { sql, agent, paths, definition, thinking, print } = this.#host;
+    const { settings } = definition();
     if (!settings.autoMemory || !settings.memoryTidy || this.#closed) return;
     const startedAt = agent.children.findLast((child) => child.tidy)?.startedAt;
     const done = await agent.tidied();
     const due = await tidyDue(sql, await ownFiles(paths.dir), { ...(startedAt === undefined ? {} : { startedAt }), ...(done ? { done } : {}) }, Date.now());
     if (!due) return;
     const expired = (await loadIndex(paths.memory)).expired.map((name) => `memory/${name.replaceAll("\\", "/")}`);
-    const started = await agent.startChild({ tidy: true }, renderTidy(due, expired), { thinking });
+    const started = await agent.startChild({ tidy: true }, renderTidy(due, expired), { thinking: thinking() });
     if ("id" in started) print("tidy started", { child: started.id, changed: due.changed });
   }
 }

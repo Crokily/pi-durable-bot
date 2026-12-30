@@ -369,7 +369,7 @@ export class Bot implements WakeTarget {
       },
       print: (message, data) => this.#print(message, data),
     });
-    this.#tidies = new TidyWatch({ sql: this.#sql, agent: this.#agent, paths: this.paths, section: MEMORY_SECTION_NAME, definition: () => this.#definition, print: this.#print });
+    this.#tidies = new TidyWatch({ sql: this.#sql, agent: this.#agent, paths: this.paths, section: MEMORY_SECTION_NAME, definition: () => this.#definition, thinking: () => this.#activeThinking(), print: this.#print });
     let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
       const ran = working.length > 0 && inputs?.[0] !== working[0] ? working : undefined;

@@ -214,6 +214,7 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.candidate.outputs.version }}
+      COMMIT: ${{ needs.candidate.outputs.commit }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -247,11 +248,13 @@ jobs:
             if ("publishConfig" in p) bad.push("publishConfig is set");
             if (bad.length) { console.error("The package.json in the tarball is not as expected: " + bad.join(", ")); process.exit(1); }
           ' "$RUNNER_TEMP/package.json"
-          if [[ "$VERSION" == *-* ]]; then
-            npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --provenance --ignore-scripts --tag next
-          else
-            npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --provenance --ignore-scripts
-          fi
+          # A run that another workflow started, or a person on a tag, has the default branch's newest commit as its own,
+          # and npm's provenance would name that commit: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
+          provenance=true
+          [ "$GITHUB_SHA" = "$COMMIT" ] || { provenance=false; echo "This run's commit is $GITHUB_SHA, not $COMMIT: no provenance."; }
+          tag=latest
+          [[ "$VERSION" != *-* ]] || tag=next
+          NPM_CONFIG_PROVENANCE=$provenance npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --ignore-scripts --tag "$tag"
 
   release:
     needs: publish

@@ -1325,6 +1325,14 @@ describe("sending", () => {
     expect(fake.called("files.completeUploadExternal")).toHaveLength(3);
   });
 
+  it("shares a remote file from call once when Slack may have taken it, and says that it may have gone through", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    fake.route("files.remote.share", (params) => ({ file: { id: params.file } }));
+    fake.fail("files.remote.share", "dropped", 1);
+    await expect(channel.call("files.remote.share", { channels: GENERAL.id, file: "F0REMOTE" })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+    expect(fake.called("files.remote.share")).toHaveLength(1);
+  });
+
   it("posts a send once when Slack took it but its answer was lost, and again when Slack did not take it", async () => {
     const requests = { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } };
     const { fake, channel } = await connect({}, requests);

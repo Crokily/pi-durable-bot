@@ -6,7 +6,7 @@ import { type AuthInteraction, envApiKeyAuth, fauxAssistantMessage, fauxProvider
 import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { Effect, Layer } from "effect";
+import { Cause, Effect, Exit, Layer } from "effect";
 import { TestTerminal } from "effect/testing";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
@@ -15,7 +15,7 @@ import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, optionsF
 import { BotPages } from "../src/pages/store.ts";
 import { aiChoices } from "../src/agent/ai-choices.ts";
 import { Availability } from "../src/agent/availability.ts";
-import { signIn } from "../src/cli/ai.ts";
+import { signIn, usable } from "../src/cli/ai.ts";
 import { words } from "../src/cli/words.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -589,6 +589,52 @@ describe("pots login with an API key that pi saved but could not synchronize", (
     expect(said).toContain(words().signInDone);
     expect(said.join("\n")).not.toContain("synchroniz");
     expect((await models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-good-1");
+  });
+
+  it("says that the key is saved and what failed when its models cannot be read, and pots login ends without a crash", async () => {
+    const dir = temp();
+    const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json"), refreshOnCreate: false });
+    for (const provider of providers(new FakeSite())) {
+      const unread: Provider["auth"] = {
+        apiKey: {
+          ...provider.auth.apiKey!,
+          check: async ({ credential }) => {
+            if (credential) throw new Error("the model list did not load");
+            return undefined;
+          },
+        },
+      };
+      models.registerNativeProvider(provider.id === "fake-key" ? { ...provider, auth: unread } : provider);
+    }
+    const offered = await aiChoices(models, words(), false);
+    const said: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void said.push(args.join(" ")));
+    let exit: Exit.Exit<void, unknown>;
+    try {
+      exit = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          for (let n = 0; n < offered.ready.length + offered.subscriptions.length + 1; n++) yield* TestTerminal.inputKey("down");
+          yield* TestTerminal.inputKey("enter");
+          yield* TestTerminal.inputKey("enter");
+          for (let n = 0; n < offered.apiKey.findIndex((item) => item.id === "fake-key"); n++) yield* TestTerminal.inputKey("down");
+          yield* TestTerminal.inputKey("enter");
+          yield* TestTerminal.inputText("sk-good-1");
+          yield* TestTerminal.inputKey("enter");
+          yield* TestTerminal.endInput;
+          yield* signIn(models);
+        }).pipe(Effect.provide(Layer.mergeAll(TestTerminal.layer(), NodeFileSystem.layer, NodePath.layer))),
+      );
+    } finally {
+      log.mockRestore();
+    }
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false);
+    const [saved] = words().modelsUnread(true, "\0").split("\0");
+    expect(said).toContain(words().signInDone);
+    expect(said.filter((text) => text.includes(saved!) && text.includes("the model list did not load"))).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"))["fake-key"]).toEqual({ type: "api_key", key: "sk-good-1" });
+    const listed = await Effect.runPromiseExit(usable(models));
+    expect(Exit.isFailure(listed) && Cause.hasDies(listed.cause)).toBe(false);
+    expect(Exit.isFailure(listed) && (Cause.squash(listed.cause) as Error).message).toContain("the model list did not load");
   });
 });
 

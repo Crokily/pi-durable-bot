@@ -5,7 +5,8 @@ import { type Api, type AssistantMessage, isRetryableAssistantError, type Model,
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
+import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
+import { availableModels } from "../src/bot/bot.ts";
 import { readDefinition } from "../src/bot/definition.ts";
 import { renderModelBack, renderModelReturn } from "../src/bot/prompt.ts";
 import { carriesOn, endedBy, endedLine, GAVE_UP, noUsageLeft, OUTAGE_LINES, outageLines, stopError, stopOf, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
@@ -53,6 +54,14 @@ describe("a conversation's failures, from its journal", () => {
     expect(await readFailing(journal([entry(failed("503 overloaded", 100)), wake(200), entry(answer("toolUse", { timestamp: 300 }))]))).toBeUndefined();
     const failing = await readFailing(journal([entry(failed("503 overloaded", 100)), entry({ role: "user", content: "[wake] your model answers again", timestamp: 150 }, MODEL_BACK_ENTRY), entry(failed("503 overloaded", 400))]));
     expect(failing).toMatchObject({ since: 400, failures: 1 });
+    const switched = await readFailing(
+      journal([
+        entry(failed(stopError("anthropic/opus", "limit"), 100)),
+        { id: ++ids, conversationId: 0, kind: MODEL_SWITCH_ENTRY, data: { from: "anthropic/opus", to: "openai/gpt", why: "usage limit reached" } } as unknown as EntryRecord,
+        entry(failed("Connection error.", 400)),
+      ]),
+    );
+    expect(switched).toMatchObject({ since: 400, failures: 1, sent: 1, costly: 0, cause: "network", stopped: false });
   });
 
   it("count the runs that ended, the requests that may have cost money, and the wait time a provider named, also as 0.9.12 wrote it", async () => {
@@ -551,6 +560,67 @@ describe("Pots' watch on model requests", () => {
     expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
+  it("pings a held model within a minute when asked to, at most once a minute, also one it no longer checks, and lets no request out for it", async () => {
+    const spent = { status: 429, message: { errorMessage: OLLAMA, timestamp: now } };
+    const { models, requests } = provider(...Array.from({ length: 100 }, () => spent));
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    await run(availability, watched, model("opus"), failingOf());
+    const pings = () => requests.filter((each) => each.startsWith("ping")).length;
+    const askFor = async (minutes: number) => {
+      const before = pings();
+      for (let each = 0; each < minutes * 3; each++) {
+        availability.ask("anthropic", "opus");
+        now += PING_MS / 15;
+        await availability.checkHolds();
+      }
+      return pings() - before;
+    };
+    expect(await askFor(3)).toBe(3);
+
+    now += CHECKS_MS;
+    await availability.checkHolds();
+    expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
+    const before = pings();
+    now += PING_MS;
+    await availability.checkHolds();
+    expect(pings()).toBe(before);
+    expect(await askFor(2)).toBe(2);
+    expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
+
+    const named = provider({ status: 429, headers: { "retry-after": "86400" }, message: { errorMessage: RATE_LIMIT, timestamp: now } });
+    const until = now + 86_400_000;
+    const other = new Availability({ now: clock });
+    const guarded = other.wrap(named.models);
+    await run(other, guarded, model("opus"), failingOf());
+    expect(other.held("anthropic", "opus")?.until).toBe(until);
+    const out = named.requests.length;
+    other.ask("anthropic", "opus");
+    now += PING_MS / 5;
+    await run(other, guarded, model("opus"), failingOf());
+    expect(named.requests).toHaveLength(out);
+  });
+
+  it("asks a model watched since long ago once, and no more after the 6 hours that began then", async () => {
+    const spent = { status: 429, message: { errorMessage: OLLAMA, timestamp: now } };
+    const { models, requests } = provider(...Array.from({ length: 100 }, () => spent));
+    const availability = new Availability({ now: clock });
+    availability.wrap(models);
+    const minutes = async (count: number) => {
+      for (let each = 0; each < count; each++) {
+        await availability.checkHolds();
+        now += PING_MS / 5;
+      }
+      return requests.length;
+    };
+    availability.watch("anthropic", "opus", { cause: "limit", error: "limit", since: now - 2 * CHECKS_MS, checksEnd: now - CHECKS_MS });
+    expect(await minutes(60)).toBe(1);
+    availability.ask("anthropic", "opus");
+    expect(await minutes(60)).toBe(2);
+    availability.watch("anthropic", "sonnet", { cause: "limit", error: "limit", since: now - CHECKS_MS + 2 * PING_MS, checksEnd: now + 2 * PING_MS });
+    expect(await minutes(60)).toBe(4);
+  });
+
   it("checks a model again after a time a request names once Pots had stopped checking it", async () => {
     const down = { status: 503, message: { errorMessage: "503 overloaded" } };
     const named = { status: 503, headers: { "retry-after": "3600" }, message: { errorMessage: "503 overloaded" } };
@@ -847,6 +917,30 @@ describe("the lines Pots posts while the model cannot answer", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("reads bot.json's fallback list as strings or objects with optional thinking, and reports invalid entries", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pots-fallback-"));
+    try {
+      const file = join(dir, "bot.json");
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], fallback: ["openai/gpt", { model: "anthropic/sonnet", thinking: "high" }] }));
+      expect(readDefinition(file).definition.fallback).toEqual([{ model: "openai/gpt" }, { model: "anthropic/sonnet", thinking: "high" }]);
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], fallback: [] }));
+      expect(readDefinition(file).definition.fallback).toEqual([]);
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [] }));
+      expect(readDefinition(file).definition.fallback).toBeUndefined();
+
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], fallback: "openai/gpt" }));
+      expect(() => readDefinition(file)).toThrow(/"fallback" must be a list of "provider\/modelId"/);
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], fallback: ["nope"] }));
+      expect(() => readDefinition(file)).toThrow(/"fallback" entry 0 must be "provider\/modelId"/);
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], fallback: [{ model: "nope" }] }));
+      expect(() => readDefinition(file)).toThrow(/"fallback" entry 0: "model" must be "provider\/modelId"/);
+      writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], fallback: [{ model: "openai/gpt", thinking: "huge" }] }));
+      expect(() => readDefinition(file)).toThrow(/"fallback" entry 0: "thinking" must be off, minimal, low, medium, high, xhigh or max/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("the note the agent reads when its model answers again", () => {
@@ -893,5 +987,32 @@ describe("the note the agent reads when its model answers again", () => {
     const note = renderModelBack(failing([{ at: at - MINUTE, error: "401: the login expired" }, { at, error: TOO_SLOW }]), [], at + MINUTE, status);
     expect(note).toMatch(/\n2 runs ended without an answer: .+ \(401: the login expired\); .+ \(Pots stopped trying: 3 requests .+ may have cost money\)\. The wakes of those runs are earlier in this conversation, with no answer\.\n/);
     expect(note).not.toContain(".).");
+  });
+});
+
+describe("fallback availability checks", () => {
+  it("distinguishes signed-out providers, timeouts (even when signal is ignored), and failures", async () => {
+    const ok = { getAvailable: async () => [{ id: "helper" }] } as unknown as Models;
+    expect(await availableModels(ok, "fake", 100)).toEqual({ status: "ok", ids: new Set(["helper"]) });
+
+    const signedOut = { getAvailable: async () => [] } as unknown as Models;
+    expect(await availableModels(signedOut, "locked", 100)).toEqual({ status: "ok", ids: new Set() });
+
+    const hung = { getAvailable: () => new Promise(() => {}) } as unknown as Models;
+    expect(await availableModels(hung, "slow", 20)).toEqual({ status: "timeout" });
+
+    const aborted = {
+      getAvailable: (_provider: string, options?: { signal?: AbortSignal }) =>
+        new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal!.reason));
+        }),
+    } as unknown as Models;
+    expect(await availableModels(aborted, "slow", 20)).toEqual({ status: "timeout" });
+
+    const broken = { getAvailable: async () => { throw new Error("boom"); } } as unknown as Models;
+    expect(await availableModels(broken, "broken", 100)).toEqual({ status: "failed" });
+
+    const throwing = { getAvailable: () => { throw new Error("sync boom"); } } as unknown as Models;
+    expect(await availableModels(throwing, "broken", 100)).toEqual({ status: "failed" });
   });
 });

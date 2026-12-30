@@ -20,6 +20,7 @@ const PING_TIMEOUT_MS = Math.max(10_000, 2 * MINUTE);
 const LOGINS_MS = 30_000 * TIME_SCALE;
 
 export const MODEL_BACK_ENTRY = "bot.model-back";
+export const MODEL_SWITCH_ENTRY = "bot.model-switch";
 
 const UNGUARDED = Symbol("unguarded");
 
@@ -93,6 +94,7 @@ export async function readTries(
   pages: EntryPages,
   pricedBy: (message: AssistantMessage) => boolean = () => true,
   limit = 5_000,
+  onOneModel = true,
 ): Promise<{ failing?: Failing; cut?: { since: number; costly: number } }> {
   let newest: AssistantMessage | undefined;
   let oldest: AssistantMessage | undefined;
@@ -110,7 +112,7 @@ export async function readTries(
   search: do {
     const page = await pages(cursor);
     for (const entry of page.items) {
-      if (++read > limit || entry.kind === MODEL_BACK_ENTRY || entry.head !== undefined) break search;
+      if (++read > limit || entry.kind === MODEL_BACK_ENTRY || (onOneModel && entry.kind === MODEL_SWITCH_ENTRY) || entry.head !== undefined) break search;
       if (!AssistantEntry.is(entry)) continue;
       const message = entry.model?.[0];
       if (message?.role !== "assistant" || message.stopReason === "deferred") continue;
@@ -181,6 +183,7 @@ interface Hold {
   error: string;
   until?: number;
   askedAt?: number;
+  pingBy?: number;
   checksEnd: number;
   checked: number;
   pinged: number;
@@ -198,7 +201,7 @@ export interface HoldInfo {
   stop: string;
   until?: number;
   next?: number;
-  checksEnd?: number;
+  checksEnd: number;
   unchecked: boolean;
   passive: boolean;
 }
@@ -416,6 +419,13 @@ export class Availability {
     return [...this.#holds.values()].map((hold) => this.#info(hold));
   }
 
+  ask(provider: string, modelId: string): void {
+    const hold = this.#holdOf({ provider, id: modelId });
+    if (!hold) return;
+    hold.pingBy ??= Math.max(this.#now(), Math.max(hold.checked, hold.pinged) + CHECK_GAP_MS);
+    this.#arm();
+  }
+
   allowTry(provider: string, modelId: string): void {
     const now = this.#now();
     const hold = this.#holdOf({ provider, id: modelId });
@@ -424,7 +434,7 @@ export class Availability {
     this.#arm();
   }
 
-  watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number }): void {
+  watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number; checksEnd?: number }): void {
     const model = this.#models?.getModel(provider, modelId) as Model<Api> | undefined;
     if (!model || !this.#models || this.#holdOf(model)) return;
     const now = this.#now();
@@ -436,9 +446,10 @@ export class Availability {
       cause: stop.cause,
       error: stop.error,
       ...(stop.until !== undefined && stop.until > now ? { until: stop.until } : {}),
-      checksEnd: Math.max(stop.until ?? stop.since, now) + CHECKS_MS,
+      checksEnd: stop.checksEnd ?? Math.max(stop.until ?? stop.since, now) + CHECKS_MS,
       checked: now,
       pinged: now - PING_MS,
+      ...(stop.checksEnd === undefined || (stop.until !== undefined && stop.until > now) ? {} : { pingBy: now }),
       unchecked: false,
       passive: true,
     });
@@ -456,7 +467,7 @@ export class Availability {
       stop: stopText(hold.model, hold.cause, hold.until),
       ...(hold.until === undefined ? {} : { until: hold.until }),
       ...(hold.until === undefined && due !== undefined ? { next: due } : {}),
-      ...(hold.until === undefined ? { checksEnd: hold.checksEnd } : {}),
+      checksEnd: hold.until === undefined ? hold.checksEnd : hold.until + CHECKS_MS,
       unchecked: hold.unchecked,
       passive: hold.passive,
     };
@@ -661,6 +672,11 @@ export class Availability {
   }
 
   #due(hold: Hold): number | undefined {
+    const due = this.#dueUnasked(hold);
+    return hold.pingBy === undefined ? due : Math.min(due ?? hold.pingBy, hold.pingBy);
+  }
+
+  #dueUnasked(hold: Hold): number | undefined {
     if (hold.until !== undefined) {
       const end = hold.until + SECOND;
       const reset = this.#holds.get(hold.model.provider)?.until;
@@ -692,10 +708,12 @@ export class Availability {
       if (due === undefined || due > now) continue;
       const account = this.#holds.get(hold.model.provider);
       const accountChecks = account !== undefined && account !== hold && !account.unchecked;
-      const checksOver = hold.until === undefined && now >= hold.checksEnd;
+      const asked = hold.pingBy !== undefined && hold.pingBy <= now;
+      const checksOver = hold.until === undefined && !hold.unchecked && !asked && now >= hold.checksEnd;
       if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
         delete hold.askedAt;
+        delete hold.pingBy;
         continue;
       }
       if (checksOver) {
@@ -718,6 +736,7 @@ export class Availability {
     const now = this.#now();
     hold.pinged = now;
     delete hold.askedAt;
+    delete hold.pingBy;
     if (hold.until !== undefined && hold.until <= now) {
       hold.checksEnd = hold.until + CHECKS_MS;
       delete hold.until;

@@ -2,10 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withTelemetry } from "@earendil-works/chord/context";
-import type { AssistantMessage, ImageContent, Message, Models, TextContent, Usage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type ImageContent, isRetryableAssistantError, type Message, type Models, type TextContent, type Usage } from "@earendil-works/pi-ai";
 import { calculateCost } from "@earendil-works/pi-ai/models";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
+  AgentDoc,
+  AssistantEntry,
   configure,
   type Conversation,
   ConversationBusy,
@@ -74,9 +76,10 @@ import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfAp
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
+import { carriesOn, endedBy } from "../core/outage.ts";
 import { SQLITE, sqliteErrorIn } from "../core/sql.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
+import { Availability, FIRST_GAP_MS, type Failing, type HoldInfo, MAX_GAP_MS, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -122,6 +125,8 @@ interface AgentActions {
 }
 
 export type Told = { release?: string; ran?: string };
+
+const WAKE_ENTRY = "bot.wake";
 
 const ToldDoc = defineDoc<{ [Fact in keyof Told]?: { value: string; by: string } }>({
   checkpointWhen: () => false,
@@ -185,16 +190,36 @@ const callPictures = (from: CallPictures) =>
     },
   });
 
+export type StandIn = {
+  model: string;
+  own: string;
+  why: string;
+  since: number;
+  limits: { [model: string]: Pick<HoldInfo, "since" | "until" | "checksEnd"> };
+};
+
+const StandInDoc = defineDoc<{ now?: StandIn }>({
+  checkpointWhen: () => false,
+  kind: "bot.stand-in",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+});
+
 export interface AgentOptions {
   callPictures?: CallPictures;
   database: Database;
   secrets?: KnownSecrets;
   models: Models;
   availability?: Availability;
-  modelBack?: (failing: Failing, now: number) => Promise<{ text: string; dropped: () => void } | undefined>;
+  modelBack?: (failing: Failing, now: number, switched: boolean) => Promise<{ text: string; dropped: () => void } | undefined>;
   cacheWarming?: () => CacheWarmingMode;
   model: string;
   thinking: Thinking;
+  ownModel?: () => string;
+  standIn?: (kept: StandIn) => { model: string; thinking: Thinking } | undefined;
   compaction: () => Compaction;
   workspace: string;
   shellEnv: NodeJS.ProcessEnv;
@@ -589,11 +614,14 @@ export class Agent {
           ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
           native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
         });
-        const { failing, cut } = await readTries((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext), pricedIn(models));
-        availability.request(signal, failing, cut);
-        if (!failing || !signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const pages = (cursor: unknown) => api.entries({}, 20, cursor as Cursor | undefined, hookContext);
+        const tries = await readTries(pages, pricedIn(models));
+        availability.request(signal, tries.failing, tries.cut);
+        if (!signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const { failing } = await readTries(pages, pricedIn(models), undefined, false);
+        if (!failing) return undefined;
         const now = Date.now();
-        const back = await options.modelBack(failing, now).catch((error: unknown) => {
+        const back = await options.modelBack(failing, now, failing.since !== tries.failing?.since).catch((error: unknown) => {
           options.log("could not write the note about the model's failures", { error: String(error) });
           return undefined;
         });
@@ -755,7 +783,7 @@ export class Agent {
           get compaction() {
             const main = agent ? agent.#model : modelRef(options.model);
             const set = options.compaction();
-            const policy = compactionFor(models, main, set);
+            const policy = compactionFor(models, main, set, modelRef(options.ownModel?.() ?? options.model));
             const others = new Set(children.flatMap((child) => (child.model !== undefined && child.model !== `${main.provider}/${main.modelId}` ? [child.model] : [])));
             if (others.size === 0) return policy;
             return { ...policy, modelOverrides: Object.fromEntries([...others].map((model) => [model, compactionFor(models, modelRef(model), set)])) };
@@ -770,10 +798,13 @@ export class Agent {
       },
       context,
     );
-    const model = modelRef(options.model);
-    const root = await harness.root(context, { agent: { model, thinkingLevel: options.thinking } });
-    await root.configure({ model, thinkingLevel: options.thinking, cwd: options.workspace }, context);
+    const root = await harness.root(context, { agent: { model: modelRef(options.model), thinkingLevel: options.thinking } });
+    const before = (await harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context))?.model;
+    const kept = (await harness.snapshot(StandInDoc, ROOT_CONVERSATION_ID, context))?.now;
+    const standIn = kept && options.standIn?.(kept);
+    await root.configure({ cwd: options.workspace }, context);
     agent = new Agent(options, harness, root, outputs);
+    if (before) agent.#model = before;
     agent.#background = background;
     agent.#warming = warming;
     agent.#retentions = retentions;
@@ -790,7 +821,7 @@ export class Agent {
     await agent.#watchInbox();
     await agent.#watchChildren((list) => (children = list));
     await agent.#holdUnfinishedStops();
-    await agent.#configureChildren();
+    await agent.configure(standIn?.model ?? options.model, standIn?.thinking ?? options.thinking, standIn && kept);
     return agent;
   }
 
@@ -1207,7 +1238,7 @@ export class Agent {
     id: string;
     text: string;
     steer: boolean;
-    data?: JsonValue;
+    data?: JsonObject;
     caller?: TelemetrySpan | undefined;
     command?: string;
     tell?: (told: Told) => string | undefined;
@@ -1222,7 +1253,7 @@ export class Agent {
       content: input.text,
       requestId: input.id,
       whenBusy: input.steer ? ("steer" as const) : ("followUp" as const),
-      entry: { kind: "bot.wake", ...(input.data === undefined ? {} : { data: input.data }) },
+      entry: { kind: WAKE_ENTRY, data: { ...input.data, wake: input.id } },
     };
     const caller = input.caller ? withTelemetry(input.caller, context) : context;
     const { command, tell } = input;
@@ -1303,6 +1334,22 @@ export class Agent {
   async owesAnswer(): Promise<boolean> {
     const last = (await this.#root.context(context)).messages.at(-1);
     return last !== undefined && last.role !== "assistant";
+  }
+
+  async openWakes(): Promise<string[]> {
+    const wakes: string[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.#root.entries({}, 20, cursor, context);
+      for (const entry of page.items) {
+        const wake = entry.kind === WAKE_ENTRY ? (entry.data as { wake?: unknown } | undefined)?.wake : undefined;
+        if (typeof wake === "string") wakes.unshift(wake);
+        const message = AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
+        if (message?.role === "assistant" && closesWakes(message)) return wakes;
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return wakes;
   }
 
   async waitingInputs(): Promise<string[]> {
@@ -1394,17 +1441,33 @@ export class Agent {
     };
   }
 
-  async configure(model: string, thinking: Thinking): Promise<void> {
+  async configure(model: string, thinking: Thinking, standIn?: StandIn): Promise<void> {
     await requireChatModel(this.#models, model);
+    const from = `${this.#model.provider}/${this.#model.modelId}`;
     this.#model = modelRef(model);
     this.#thinking = thinking;
     this.#warming?.cancel();
-    await this.#root.configure({ model: this.#model, thinkingLevel: thinking }, context);
+    await this.#root.commit(async (tx) => {
+      await configure(tx, ROOT_CONVERSATION_ID, { model: this.#model, thinkingLevel: thinking });
+      const kept = await tx.doc(StandInDoc, ROOT_CONVERSATION_ID);
+      if (standIn) kept.now = structuredClone(standIn);
+      else delete kept.now;
+      if (from !== model) await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_SWITCH_ENTRY, data: { from, to: model, ...(standIn ? { why: standIn.why } : {}) } });
+    }, context);
     await this.#configureChildren();
   }
 
   async contextStatus(): Promise<ContextStatus> {
-    const window = this.#models.getModel(this.#model.provider, this.#model.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+    const own = modelRef(this.#options.ownModel?.() ?? this.#options.model);
+    return { used: await this.contextUsed(), ...limitsOf(this.#models, this.#model, compactionFor(this.#models, this.#model, this.#options.compaction(), own)) };
+  }
+
+  compactAt(model: string): number {
+    const ref = modelRef(model);
+    return limitsOf(this.#models, ref, compactionFor(this.#models, ref, this.#options.compaction())).compactAt;
+  }
+
+  async contextUsed(): Promise<number> {
     const messages: readonly Message[] = (await this.#root.context(context)).messages;
     let index = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -1416,13 +1479,11 @@ export class Agent {
     }
     let used = index >= 0 ? calculateContextTokens((messages[index] as Extract<Message, { role: "assistant" }>).usage) : 0;
     for (const message of messages.slice(index + 1)) used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens(message);
-    if (index < 0) {
+    if (index < 0 && !messages.some((message) => message.role === "system")) {
       const parts = await Promise.all(this.#options.sections.map(async (part) => (await part.render()) ?? ""));
       used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens({ role: "user", content: parts.join("\n\n"), timestamp: 0 });
     }
-    const policy = compactionFor(this.#models, this.#model, this.#options.compaction());
-    const compactAt = window - policy.reserveTokens - (policy.backgroundTokens > 0 ? policy.backgroundTokens : 0);
-    return { used, window, compactAt };
+    return used;
   }
 }
 
@@ -1437,18 +1498,31 @@ function stopOf(state: Readonly<ChildrenState>, record: Readonly<ChildRecord>): 
 
 const requestSignal = (api: object) => (api as { signal?: AbortSignal }).signal;
 
+function closesWakes(message: AssistantMessage): boolean {
+  if (message.stopReason === "stop" || message.stopReason === "length") return true;
+  return message.stopReason === "error" && !isRetryableAssistantError(message) && !carriesOn(endedBy(message.errorMessage ?? ""));
+}
+
 function pricedIn(models: Models): (message: AssistantMessage) => boolean {
   return (message) => priced(models.getModel(message.provider, message.model));
 }
 
-function compactionFor(models: Models, ref: ModelRef, set: Compaction): Required<Compaction> {
-  const window = models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+const windowOf = (models: Models, ref: ModelRef) => models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+
+function compactionFor(models: Models, ref: ModelRef, set: Compaction, own = ref): Required<Compaction> {
+  const larger = windowOf(models, ref) - windowOf(models, own);
+  const window = larger > 0 ? windowOf(models, own) : windowOf(models, ref);
   const fit = (tokens: number) => Math.min(tokens, Math.floor(window * MAX_WINDOW_SHARE));
   return {
-    reserveTokens: set.reserveTokens ?? fit(RESERVE_TOKENS),
+    reserveTokens: (set.reserveTokens ?? fit(RESERVE_TOKENS)) + Math.max(0, larger),
     keepRecentTokens: set.keepRecentTokens ?? fit(DEFAULT_COMPACTION_POLICY.keepRecentTokens),
     backgroundTokens: set.backgroundTokens ?? fit(DEFAULT_COMPACTION_POLICY.backgroundTokens),
   };
+}
+
+function limitsOf(models: Models, ref: ModelRef, policy: Required<Compaction>): { window: number; compactAt: number } {
+  const window = windowOf(models, ref);
+  return { window, compactAt: window - policy.reserveTokens - Math.max(0, policy.backgroundTokens) };
 }
 
 async function requireChatModel(models: Models, model: string, signal?: AbortSignal): Promise<void> {

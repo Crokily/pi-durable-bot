@@ -1127,13 +1127,14 @@ export class DiscordChannel implements ChannelAdapter {
       result = await this.#rest.request({ ...request, ...(query.size ? { query } : {}) });
     } else {
       const files = typeof file === "string" ? [{ name: basename(file), data: await readFile(expandHome(file)) }] : undefined;
-      const posted = verb === "POST" ? /^\/channels\/(\d+)\/messages$/.exec(request.fullRoute)?.[1] : undefined;
+      const posts = verb === "POST" ? POSTS.exec(request.fullRoute) : null;
+      const posted = posts?.[1];
       const asked = { ...request, body, ...(files ? { files } : {}) };
-      if (!posted) result = await this.#rest.request(asked);
+      if (!posts) result = await this.#rest.request(asked);
       else {
         const rest = this.#postingRest;
         if (!rest) throw new NotSent(`channel ${this.id} is not started`);
-        await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
+        if (posted) await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
         const tries = { mayHaveGone: false };
         result = await posting.run(tries, () => explained(rest.request(asked))).catch((error: unknown) => {
           throw (tries.mayHaveGone ? Unclear : NotSent).from(error);
@@ -1196,6 +1197,13 @@ function discordError(error: unknown): Error {
 }
 
 const posting = new AsyncLocalStorage<{ mayHaveGone: boolean }>();
+
+/**
+ * The routes that post a message or start a thread: https://docs.discord.com/developers/resources/message#create-message
+ * https://docs.discord.com/developers/resources/channel#start-thread-without-message https://docs.discord.com/developers/resources/channel#start-thread-in-forum-or-media-channel
+ * https://docs.discord.com/developers/resources/webhook#execute-webhook
+ */
+const POSTS = /^\/(?:channels\/(\d+)\/messages|channels\/\d+\/threads|webhooks\/\d+\/[^/]+(?:\/slack|\/github)?)$/;
 
 /** @discordjs/rest tries again after a timeout, a reset connection or a 5xx, and throws only the last failure: https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/handlers/Shared.ts */
 const watchedRequest: typeof DefaultRestOptions.makeRequest = async (url, init) => {

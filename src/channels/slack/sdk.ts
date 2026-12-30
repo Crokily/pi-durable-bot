@@ -115,9 +115,12 @@ export function keepEmphasis(markdown: string): string {
 }
 
 const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payload: { send_id: string } }>();
-const posting = new AsyncLocalStorage<true>();
+const posting = new AsyncLocalStorage<{ left: boolean }>();
 
-export const asPost = <T>(work: () => Promise<T>): Promise<T> => posting.run(true, work);
+/** Slack's methods that post a message; files.uploadV2 posts with files.completeUploadExternal, the last of its three requests: https://docs.slack.dev/reference/methods/files.completeUploadExternal */
+const POSTS = /\/(?:chat\.(?:postMessage|postEphemeral|scheduleMessage|meMessage|startStream)|files\.completeUploadExternal)$/;
+
+export const asPost = <T>(sent: { left: boolean }, work: () => Promise<T>): Promise<T> => posting.run(sent, work);
 
 type Ack = (response?: Record<string, unknown>) => Promise<void>;
 
@@ -147,9 +150,21 @@ export class GatewaySlackAdapter extends SlackAdapter {
      * and the Slack SDK passes its retryConfig to p-retry as it is (https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts#L773).
      */
     (retryConfig as { onFailedAttempt?: (error: { code?: string }) => void }).onFailedAttempt = (error) => {
-      if (posting.getStore() && (error.code === ErrorCode.RequestError || error.code === ErrorCode.HTTPError)) throw error;
+      if (posting.getStore()?.left && (error.code === ErrorCode.RequestError || error.code === ErrorCode.HTTPError)) throw error;
     };
     super({ ...config, webClientOptions: { ...config?.webClientOptions, retryConfig } });
+    /*
+     * The SDK posts with its _client, and call uses the client of the bot token (https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/index.ts).
+     * Each sends a request, with its URL, through this.makeRequest, which tries it again (https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts).
+     */
+    for (const client of [this._client, this.client] as unknown as { makeRequest(url: string, ...rest: unknown[]): Promise<unknown> }[]) {
+      const makeRequest = client.makeRequest.bind(client);
+      client.makeRequest = (url, ...rest) => {
+        const sent = posting.getStore();
+        if (sent && POSTS.test(url)) sent.left = true;
+        return makeRequest(url, ...rest);
+      };
+    }
     // The SDK's finalize turns bare @names into <@name>, then emoji placeholders: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L346-L348
     (this.formatConverter as unknown as { finalize(text: string): string }).finalize = (text) => convertEmojiPlaceholders(text, "slack");
     // The SDK reads a message's mrkdwn as Markdown, then parses it: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L225-L227
@@ -239,7 +254,7 @@ export class GatewaySlackAdapter extends SlackAdapter {
   }
 
   postWithSendId(threadId: string, markdown: string, sendId: string) {
-    return asPost(() => pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, () => this.postMessage(threadId, { markdown })));
+    return asPost({ left: false }, () => pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, () => this.postMessage(threadId, { markdown })));
   }
 
   translate(event: SlackEvent): Promise<Message<unknown>> {

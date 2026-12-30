@@ -978,13 +978,11 @@ class SlackChannel implements ChannelAdapter {
     if (Array.isArray(args.file_uploads)) {
       args.file_uploads = await Promise.all(args.file_uploads.map((upload: unknown) => (upload && typeof upload === "object" ? withLocalFiles(upload as Record<string, unknown>) : upload)));
     }
-    const posts = method === "chat.postMessage" || method === "files.uploadV2";
-    const posted = method === "chat.postMessage" ? args.channel : args.channel_id;
-    if (posts && typeof posted === "string" && /^[CDG][A-Z0-9]+$/.test(posted)) await this.#sink?.sending(this.place(posted));
-    const request = () => (typeof helper === "function" ? helper.call(owner, args) : client.apiCall(method, args));
-    if (!posts) return request();
-    return asPost(request).catch((error: unknown) => {
-      throw mayHaveGone(error) ? Unclear.from(slackError(error)) : error;
+    const posted = method === "chat.postMessage" ? args.channel : method === "files.uploadV2" ? args.channel_id : undefined;
+    if (typeof posted === "string" && /^[CDG][A-Z0-9]+$/.test(posted)) await this.#sink?.sending(this.place(posted));
+    const sent = { left: false };
+    return asPost(sent, () => (typeof helper === "function" ? helper.call(owner, args) : client.apiCall(method, args))).catch((error: unknown) => {
+      throw sent.left && mayHaveGone(error) ? Unclear.from(slackError(error)) : error;
     });
   }
 }

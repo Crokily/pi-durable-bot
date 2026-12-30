@@ -1144,13 +1144,14 @@ export class TeamsChannel implements ChannelAdapter {
     const body = query ? undefined : params;
     if (graph) {
       const base = path.startsWith("/beta/") ? this.#graph.replace(/\/v1\.0$/, "") : this.#graph;
-      return this.#fetch("graph", verb, `${base}${path}${query?.size ? `?${query}` : ""}`, body);
+      return this.#fetch("graph", verb, `${base}${path}${query?.size ? `?${query}` : ""}`, body, { posts: verb === "POST" && /\/(?:messages|replies)$/.test(path) });
     }
     if (!path.startsWith("/v3/")) throw new Error(`a Teams path starts with /v3/, for example /v3/conversations/<ID>/activities; for Microsoft Graph, use "graph:${verb} ${path}"`);
     const conversation = /^\/v3\/conversations\/([^/;]+)/.exec(path)?.[1];
     const [, posted, replied] = (verb === "POST" && (body?.type === undefined || body.type === "message") && /^\/v3\/conversations\/([^/]+)\/activities(?:\/([^/]+))?$/.exec(path)) || [];
     if (posted && conversation) await this.#sink?.sending(this.place(conversation));
-    const result = await this.#fetch("bot", verb, `${this.#serviceUrl(conversation)}${path}${query?.size ? `?${query}` : ""}`, body, { posts: Boolean(posted) });
+    const opens = verb === "POST" && path === "/v3/conversations" && body?.activity !== undefined;
+    const result = await this.#fetch("bot", verb, `${this.#serviceUrl(conversation)}${path}${query?.size ? `?${query}` : ""}`, body, { posts: Boolean(posted) || opens });
     const [, changed, edited] = (verb === "PUT" && /^\/v3\/conversations\/([^/]+)\/activities\/([^/]+)$/.exec(path)) || [];
     const id = edited ?? (result as { id?: unknown } | null)?.id;
     if ((posted || changed) && typeof id === "string") {

@@ -102,7 +102,7 @@ const turnPage = Command.make("turn-page", { note: Flag.String("note").pipe(Flag
     const id = yield* resolveBot(input.bot);
     yield* printResult(yield* control(id, "POST", "/turn-page", { note: input.note }));
   }),
-).pipe(Command.withDescription("Start a fresh context. Write notes.md first."));
+).pipe(Command.withDescription("Start a fresh context. Bring notes.md up to date first."));
 
 const children = Command.make(
   "children",

@@ -427,7 +427,7 @@ MIT. O vídeo de demonstração, a trilha, as imagens do céu e o logo em [`docs
 
 No Windows, o Pots baixa o [UltraVNC](https://uvnc.com) 1.8.3.2 (GPL-3.0) de uvnc.eu na primeira vez em que um bot precisa dele. O Pots não o inclui no pacote.
 
-A página que mostra a tela do computador inclui o [noVNC](https://github.com/novnc/noVNC) 1.7.0 em [`kit/desktop/novnc.js`](kit/desktop/novnc.js), sob a licença MPL 2.0, junto com o pako, sob a licença MIT. Os textos das licenças estão em [`kit/desktop/novnc/`](kit/desktop/novnc). O comando `node scripts/vendor-novnc.ts` gera esse arquivo a partir da versão publicada do noVNC.
+A página que mostra a tela do computador inclui o [noVNC](https://github.com/novnc/noVNC) 1.7.0 em [`kit/desktop/novnc.js`](kit/desktop/novnc.js), sob a licença MPL 2.0, junto com o pako, sob a licença MIT. Os textos das licenças estão em [`kit/desktop/novnc/`](kit/desktop/novnc). O comando `node scripts/vendor-novnc.ts` gera esse arquivo a partir da versão publicada do noVNC. As chamadas usam os números do [Silero VAD](https://github.com/snakers4/silero-vad) em [`kit/meeting/voices.f16`](kit/meeting/voices.f16), sob a licença MIT, cujo texto está em [`kit/meeting/silero-LICENSE.txt`](kit/meeting/silero-LICENSE.txt).
 
 ---
 

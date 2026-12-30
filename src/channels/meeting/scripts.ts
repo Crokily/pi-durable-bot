@@ -49,6 +49,8 @@ export async function siteScripts(folder: string, host: string, setup: Record<st
     await mkdir(folder, { recursive: true });
     await writeFile(known, JSON.stringify({ ...seen, [name]: hash(ours) }));
   }
-  const parts = [`window.potsSetup = ${JSON.stringify(setup)};`, await kitScript("utterances.js"), await kitScript("moves.js"), await kitScript("seat.js"), site];
+  const numbers = await readFile(join(KIT, "voices.f16"), "base64");
+  const kit = await Promise.all(["voices.js", "speech.js", "utterances.js", "moves.js", "seat.js"].map(kitScript));
+  const parts = [`window.potsSetup = ${JSON.stringify(setup)};`, `window.potsVoiceNumbers = "${numbers}";`, ...kit, site];
   return { source: parts.join("\n"), ...(note ? { note } : {}) };
 }

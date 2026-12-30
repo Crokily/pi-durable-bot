@@ -2,11 +2,13 @@
 // the room is quiet and the text has settled, or the text alone has stood still for longer. New words are a message, or
 // an edit while the same speaker goes on; when Meet corrects words that went out, they go out again, corrected.
 // It takes times and gives events, so a recording of a call can be run through it again.
-globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000, together = 12_000, lost = 800 } = {}) => {
+globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000, together = 12_000, apart = 1_500, lost = 800 } = {}) => {
   const captions = new Map();
   const voices = new Map();
   const wrote = new Map();
+  const gave = new Map();
   let last;
+  let back = false;
   let count = 0;
   let soundAt;
   let captionAt = 0;
@@ -36,6 +38,7 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
 
   const sound = (at) => void (soundAt = at);
 
+  // It says whether the caption has new words at its end, and not only others in the place of those before.
   const caption = ({ id, who, text }, at) => {
     let c = captions.get(id);
     if (!c) {
@@ -46,13 +49,16 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
       if (captions.size > 200) captions.delete(captions.keys().next().value);
     }
     c.who = who || c.who;
-    if (bare(text) !== bare(c.text)) {
+    const [was, is] = [bare(c.text), bare(text)];
+    if (was !== is) {
       captionAt = at;
       wrote.set(c.who, at);
       c.changed = at;
+      if (was.length <= bare(c.given).length) c.began = at;
       c.open = true;
     }
     c.text = text;
+    return is.length > was.length && is.startsWith(was);
   };
 
   const over = (c, now) => {
@@ -84,13 +90,17 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
       // Each message of this caption begins at a letter, which moves when a correction before it is longer or shorter.
       for (const part of c.parts) if (part.start > same) part.start = after && part.start >= was.length - after ? part.start + is.length - was.length : Math.min(part.start, is.length);
       const before = c.parts.at(-1);
-      const goesOn = before && last === before && now - before.at < together;
-      if (!before || (!goesOn && same === was.length)) c.parts.push((last = { id: ++count, start: was.length, text: "", at: now, heard, from: before ? Math.max(before.heard, v?.from ?? c.changed) : c.from }));
+      const goesOn = before && last === before && (back ? c.began - before.at < apart : now - before.at < together);
+      // Meet often corrects the last letter as it writes the next words. While the bot stands back, those are a new message
+      // all the same, from the corrected letter on.
+      const lastLetters = back && before && is.length > was.length && same > before.start && was.length - same <= 2;
+      if (!before || (!goesOn && (same === was.length || lastLetters))) c.parts.push((last = { id: ++count, start: same, text: "", at: now, heard, from: before ? Math.max(before.heard, v?.from ?? c.changed) : c.from }));
       else if (is.length > was.length) Object.assign(before, { at: now, heard });
       c.parts.forEach((part, at) => {
         const text = c.text.slice(letter(c.text, part.start), at + 1 < c.parts.length ? letter(c.text, c.parts[at + 1].start) : undefined).replace(start, "").trim();
         if (bare(text) === bare(part.text)) return;
         const e = part.out ? "edit" : "message";
+        gave.set(c.who, now);
         Object.assign(part, { text, out: true });
         emit({ e, id: part.id, who: c.who, text, from: part.from, to: part.heard, at: now });
       });
@@ -99,6 +109,18 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
 
   // A message of another kind (typed, or our own speech) came between: what follows is a new message.
   const between = () => void (last = undefined);
-  const speaks = (now, within, but) => [...voices].some(([who, v]) => who !== but && now - v.at < within);
-  return { voice, sound, caption, tick, between, speaks };
+  // While the bot stands back, words that begin some time after the last ones went out are a new message. Else what
+  // somebody says to the bot again would be the end of a long message for others, and nobody could tell which words are
+  // new. What comes at once is of the same message: it can be the rest of a name, which Meet writes late.
+  const standsBack = (on) => {
+    if (on) between();
+    back = on;
+  };
+  // Whether someone of these has words that have not gone out yet.
+  const writes = (counts) => [...captions.values()].some((c) => c.open && counts(c.who));
+  // Whether someone spoke and it is not clear yet that Meet writes no words for it.
+  const waits = (now) => [...voices.values()].some((v) => v.told !== v.from && now - v.at < unheard && v.at - v.from >= lost && captionAt < v.from);
+  // When words of theirs last went out, and when Meet last marked them as the one who speaks.
+  const lastOf = (who) => ({ gave: gave.get(who) ?? -Infinity, marked: voices.get(who)?.at ?? -Infinity });
+  return { voice, sound, caption, tick, between, standsBack, writes, waits, lastOf };
 };

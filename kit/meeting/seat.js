@@ -1,11 +1,13 @@
-// The bot's place in a call, in the page: its microphone, its picture, what it says and when, what the room sounds
-// like, and the log of what happened, which waits here while Pots is away. It knows no meeting site: the script of the
-// site (meet.google.com.js) sets window.potsSite and tells it what it sees.
+// The bot's place in a call, in the page: its microphone, its picture, what it says and when, whether someone speaks,
+// and the log of what happened, which waits here while Pots is away. It knows no meeting site: the script of the site
+// (meet.google.com.js) sets window.potsSite and tells it what it sees.
 (() => {
   if (window.potsSeat || window.top !== window) return;
   const setup = window.potsSetup ?? {};
   const seat = (window.potsSeat = { epoch: Date.now().toString(36), log: [], heardFrom: Date.now(), sound: [], name: setup.name ?? "Bot" });
   const LEASH = setup.leash ?? 5 * 60_000;
+  // Pots looks here every two seconds.
+  const AWAY = 10_000;
 
   let count = 0;
   const emit = (event) => {
@@ -21,6 +23,9 @@
     seat.heardFrom = Date.now();
     return { epoch: seat.epoch, events: seat.log.filter((line) => line.n > n) };
   };
+
+  const numbers = Uint8Array.from(atob(window.potsVoiceNumbers), (letter) => letter.charCodeAt(0));
+  delete window.potsVoiceNumbers;
 
   const base64 = (bytes) => {
     let text = "";
@@ -62,7 +67,8 @@
 
   // Its picture in the call: the felt Pots, a puppet of a head, two legs and two eyes, or a picture of the bot's own.
   // By itself it only does what a body does: it stands still, leans in when someone speaks, nods and gets busy when the
-  // bot wakes, and moves with its own voice. Whatever else it shows is the bot's: seat.acts takes a function that draws.
+  // bot wakes, moves with its own voice, and stands further behind, its eyes half shut, while the bot has stepped back.
+  // Whatever else it shows is the bot's: seat.acts takes a function that draws.
   // pots.sh is a small tab at its side, inside what Meet shows of the picture in an upright tile.
   const WIDE = 1280;
   const HIGH = 720;
@@ -79,15 +85,17 @@
   const HIP = 200;
   // All that moves is inside this part of the picture, so only this is drawn anew.
   const STAGE = [340, 70, 680, 540];
-  const STILL = { near: 1, x: 0, y: 0, tilt: 0, tall: 1, lookX: 0, lookY: 0, open: 1, left: 0, right: 0, swingLeft: 0, swingRight: 0 };
+  const STILL = { near: 1, x: 0, y: 0, tilt: 0, tall: 1, lookX: 0, lookY: 0, open: 1, left: 0, right: 0, swingLeft: 0, swingRight: 0, behind: 0 };
   // How much of each is a pixel, or about that.
-  const PIXEL = { near: 0.004, x: 1, y: 1, tilt: 0.005, tall: 0.008, lookX: 1, lookY: 1, open: 0.02, left: 1, right: 1, swingLeft: 0.01, swingRight: 0.01 };
+  const PIXEL = { near: 0.004, x: 1, y: 1, tilt: 0.005, tall: 0.008, lookX: 1, lookY: 1, open: 0.02, left: 1, right: 1, swingLeft: 0.01, swingRight: 0.01, behind: 0.004 };
   const tile = { own: null, body: null, parts: null, tab: null };
   const pose = { ...STILL };
   const speed = Object.fromEntries(Object.keys(STILL).map((key) => [key, 0]));
   const drawn = {};
-  let speaking;
-  let loudAt = 0;
+  let playing;
+  // Since when someone speaks, if someone does, and when someone was last heard.
+  let voice = { since: undefined, at: -Infinity };
+  let behind = false;
   let canvas, g;
   let worksUntil = 0;
   let doing = "rests";
@@ -111,8 +119,8 @@
   };
   // How loud its own voice is now, from 0 to 1.
   const voiced = (now) => {
-    const { buffer, started } = speaking;
-    const [from, to] = [-40, 40].map((ms) => Math.max(0, Math.floor(((now - started + ms) / 1000) * buffer.sampleRate)));
+    const { buffer, began } = playing;
+    const [from, to] = [-40, 40].map((ms) => Math.max(0, Math.floor(((now - began + ms) / 1000) * buffer.sampleRate)));
     const piece = buffer.getChannelData(0).subarray(from, to);
     let sum = 0;
     for (let i = 0; i < piece.length; i += 8) sum += piece[i] ** 2;
@@ -126,7 +134,7 @@
   const TAPS = 0.8;
   // A felt puppet moves as in a stop-motion film, 12 pictures a second; more only costs.
   const FRAME = 83;
-  const does = () => (speaking?.node ? "speaks" : Date.now() < worksUntil ? "works" : others(HEARS) ? "listens" : "rests");
+  const does = () => (playing ? "speaks" : Date.now() < worksUntil ? "works" : behind ? "stands back" : Date.now() - voice.at < HEARS ? "listens" : "rests");
   const stands = (now) => {
     const t = (now - since) / 1000;
     if (doing === "speaks") {
@@ -146,6 +154,7 @@
       const nod = t % 3.4 > 3 ? 14 : 0;
       return { near: 1.07, tilt: 0.13 * side, x: 10 * side, y: nod - 2, lookX: -6 * side, lookY: nod / 2 - 3, open: 1.1 };
     }
+    if (doing === "stands back") return { behind: 1, open: 0.45, lookY: 10 };
     // Now and then it looks around.
     const glance = t % 13;
     return glance > 11.5 ? { lookX: 26 * side, tilt: 0.02 * side } : {};
@@ -160,7 +169,7 @@
       [doing, since] = [next, now];
     }
     const to = { ...STILL, ...(wanted ?? stands(now)) };
-    if (speaking?.node) {
+    if (playing) {
       const loud = voiced(now);
       to.y -= 20 * loud;
       to.tall += 0.13 * loud;
@@ -180,7 +189,7 @@
   };
   const part = (name, x, y, w = PARTS[name][2], h = PARTS[name][3]) => g.drawImage(tile.parts, ...PARTS[name], x, y, w, h);
   const puppet = () => {
-    const { near, x, y, tilt, tall, lookX, lookY, open } = pose;
+    const { near, x, y, tilt, tall, lookX, lookY, open, behind: back } = pose;
     g.save();
     if (!acting) {
       g.beginPath();
@@ -188,8 +197,8 @@
       g.clip();
       g.drawImage(tile.body, ...STAGE, ...STAGE);
     }
-    g.translate(640, 540);
-    g.scale(near, near);
+    g.translate(640, 540 - 70 * back);
+    g.scale(near * (1 - 0.42 * back), near * (1 - 0.42 * back));
     g.translate(-640, -540);
     for (const [name, footX, footY, swing] of FEET) {
       g.globalAlpha = Math.max(0, 1 - Math.max(0, pose[name]) / 130) * Math.max(0.12, 1 - Math.abs(pose[swing]));
@@ -222,18 +231,29 @@
     });
     g.restore();
   };
-  // A picture of the bot's own moves as a whole, and at rest it is just as it was given.
+  // A picture of the bot's own moves as a whole, and at rest it is just as it was given. Stepped back, it is small in the
+  // middle of itself, which is dark then.
   const whole = () => {
     const { own, tab } = tile;
     const { near, x, y, tilt, tall, left, right } = pose;
+    const back = Math.min(1, Math.max(0, pose.behind));
     // Large enough that no edge of it shows.
     const zoom = Math.max(1, near) + Math.abs(tall - 1) / 3 + Math.abs(x) / 400 + Math.abs(y) / 500 + Math.abs(tilt) / 5;
     const scale = Math.max(WIDE / own.width, HIGH / own.height) * zoom;
-    g.save();
-    g.translate(WIDE / 2 + x, HIGH / 2 + (y + left + right) / 3);
-    g.rotate(tilt / 5);
-    g.drawImage(own, (-own.width * scale) / 2, (-own.height * scale) / 2, own.width * scale, own.height * scale);
-    g.restore();
+    const show = (size) => {
+      g.save();
+      g.translate(WIDE / 2 + x, HIGH / 2 + (y + left + right) / 3);
+      g.rotate(tilt / 5);
+      g.scale(size, size);
+      g.drawImage(own, (-own.width * scale) / 2, (-own.height * scale) / 2, own.width * scale, own.height * scale);
+      g.restore();
+    };
+    show(1);
+    if (back > PIXEL.behind) {
+      g.fillStyle = `rgba(16, 20, 36, ${0.65 * back})`;
+      g.fillRect(0, 0, WIDE, HIGH);
+      show(1 - 0.45 * back);
+    }
     if (tab) g.drawImage(tab, 775, 418);
   };
   // What the bot draws with: g is the picture, 1280 x 720; pots(pose) moves the puppet to that pose and paints it, and
@@ -330,6 +350,13 @@
     worksUntil = on ? now + WORKS_FOR : 0;
   };
 
+  // The bot has stepped back in the call, or is back. What is said from then on is not a part of what was said before.
+  seat.back = (on) => {
+    if (on && !behind) seat.acts(null);
+    if (on !== behind) utterances.standsBack(on);
+    behind = on;
+  };
+
   const device = (kind, deviceId, label) => ({ kind, deviceId, groupId: "pots", label, toJSON: () => ({ kind, deviceId, groupId: "pots", label }), getCapabilities: () => ({}) });
   const media = MediaDevices.prototype;
   const display = media.getDisplayMedia;
@@ -423,10 +450,8 @@
   };
 
   // What the page would play goes to the recording and the meter, and not to the speakers of this computer.
-  // A meter holds the newest 0.7 s, so a look that a busy computer makes late still finds what was loud before it.
+  // A meter holds the newest 0.7 s, so a look that a busy computer makes late still finds what came before it.
   const SEEN = 32_768;
-  const PIECE = 2_048;
-  const LOUD = 0.012;
   const meters = new Map();
   const hear = (node) => {
     own.add(node);
@@ -438,7 +463,7 @@
     if (!ear) {
       const meter = c.createAnalyser();
       meter.fftSize = SEEN;
-      meters.set(c, (ear = { meter, samples: new Float32Array(SEEN) }));
+      meters.set(c, (ear = { meter, samples: new Float32Array(SEEN), taken: 0, voices: potsVoices(numbers) }));
       if (c === audio()) connect.call(meter, room);
       else {
         const out = c.createMediaStreamDestination();
@@ -465,22 +490,23 @@
       this.volume = 0;
     },
   });
-  // For how many ms it has been quiet, or null when nothing was loud in the time since the last look.
-  seat.quietFor = (since) => {
-    let quiet = null;
-    for (const [{ sampleRate }, { meter, samples }] of meters) {
-      meter.getFloatTimeDomainData(samples);
-      const from = Math.max(0, SEEN - Math.max(PIECE, (since / 1000) * sampleRate));
-      for (let end = SEEN; end - PIECE >= from; end -= PIECE) {
-        let sum = 0;
-        for (let i = end - PIECE; i < end; i++) sum += samples[i] ** 2;
-        if (Math.sqrt(sum / PIECE) <= LOUD) continue;
-        const ms = ((SEEN - end) / sampleRate) * 1000;
-        quiet = quiet === null ? ms : Math.min(quiet, ms);
-        break;
+  // What came since the last look goes to the ears that know a voice from other sounds. A meter that stands still has no
+  // voice that goes on.
+  const listenOn = (now) => {
+    let since;
+    for (const [c, ear] of meters) {
+      const end = Math.round(c.currentTime * c.sampleRate);
+      const fresh = Math.min(SEEN, end - ear.taken);
+      ear.taken = end;
+      if (fresh > 0) {
+        ear.meter.getFloatTimeDomainData(ear.samples);
+        ear.voices.hear(ear.samples.subarray(SEEN - fresh), c.sampleRate, now);
       }
+      const heard = ear.voices.heard();
+      voice.at = Math.max(voice.at, heard.at);
+      if (heard.since !== undefined && now - heard.at < 200) since = Math.min(since ?? Infinity, heard.since);
     }
-    return quiet;
+    voice.since = since;
   };
 
   // The last five minutes of what the others say, for a command of the bot that turns speech into text.
@@ -542,20 +568,42 @@
     return seat.sound.filter((line) => line.data).slice(0, 60);
   };
 
-  // What it says waits for a gap. When none comes for long, the bot is told, and it waits on: only the bot can say it
-  // at once, or drop it.
-  const GAP = setup.gap ?? 500;
-  const PATIENCE = setup.patience ?? 8_000;
-  let queue = [];
   let stops = 0;
-  const broken = new Map();
-  const waited = new Set();
-  let atOnce = new Set();
   // What a shown video says has no person. Its own video is not in the sound that is kept for the bot's second ear.
   const shown = new Map();
-  const utterances = potsUtterances((event) => emit({ ...event, ...shown.get(event.who) }), setup.pauses);
+  const someone = (who) => !shown.get(who)?.mine;
+  const speech = potsSpeech(
+    emit,
+    {
+      begins: () => utterances.between(),
+      play: (buffer, from) => {
+        const node = audio().createBufferSource();
+        own.add(node);
+        node.buffer = buffer;
+        connect.call(node, mic);
+        connect.call(node, mix);
+        playing = { node, buffer, began: Date.now() - from };
+        node.onended = () => {
+          playing = undefined;
+          speech.ended(Date.now());
+        };
+        node.start(0, from / 1000);
+      },
+      hush: () => {
+        playing.node.onended = null;
+        playing.node.stop();
+        playing = undefined;
+      },
+    },
+    setup.speech,
+  );
+  let wordsAt = -Infinity;
+  const utterances = potsUtterances((event) => {
+    emit({ ...event, ...shown.get(event.who) });
+    // Words that Meet did not write can still come from the bot's second ear.
+    if (event.e === "lost" ? ring : someone(event.who)) speech.gave(event.e === "lost" ? `lost-${event.at}` : String(event.id), event.at);
+  }, setup.pauses);
   let me = "";
-  const others = (within) => utterances.speaks(Date.now(), within, me) || Date.now() - loudAt < within;
   // An empty sound is one of words that the voice has no sound for.
   const decoded = async (sound) => (sound ? audio().decodeAudioData(Uint8Array.from(atob(sound), (c) => c.charCodeAt(0)).buffer) : audio().createBuffer(1, 2_400, 48_000));
   // Of words that it cannot read, a voice makes silence, or a noise of up to half a second. Nobody says 50 letters in a
@@ -574,76 +622,24 @@
     const before = stops;
     const buffer = await decoded(sound);
     if (before !== stops) return false;
-    if (speaking?.id !== id && !queue.some((x) => x.id === id) && piece > 0) return false;
-    queue.push({ id, piece, last, text, buffer });
-    return says(text, buffer) ? true : "silent";
+    const silent = !says(text, buffer);
+    if (!speech.add(id, piece === 0, last, { text, seconds: buffer.duration, sound: buffer, silent })) return false;
+    return silent ? "silent" : true;
   };
-  const drop = (id) => {
-    const gone = queue.filter((x) => id === undefined || x.id === id);
-    queue = queue.filter((x) => !gone.includes(x));
-    return gone;
-  };
-  seat.hurry = (ids) => void (atOnce = new Set(ids));
-  const soFar = () => {
-    const { node, text, buffer, started, said } = speaking;
-    const part = node ? text.slice(0, Math.round(text.length * Math.min(1, (Date.now() - started) / 1000 / buffer.duration))) : "";
-    return [...said, part].join("");
-  };
-  // The voice makes no more of this one: what is here is said, and then it ends as cut short.
-  seat.breaks = (id, why) => void broken.set(id, why);
+  seat.hurry = speech.hurry;
+  seat.breaks = speech.breaks;
   seat.stop = (why = "stopped", only) => {
     if (only === undefined) stops++;
-    const gone = drop(only);
-    if (!speaking) {
-      for (const id of new Set(gone.map((x) => x.id))) emit({ e: "unsaid", id, why });
-      return gone.length > 0;
-    }
-    const { id, node } = speaking;
-    const said = soFar();
-    speaking = undefined;
-    if (node) {
-      node.onended = null;
-      node.stop();
-    }
-    emit({ e: "cut", id, said, why, text: broken.get(id) });
-    for (const other of new Set(gone.map((x) => x.id))) if (other !== id) emit({ e: "unsaid", id: other, why });
-    return true;
+    return speech.stop(Date.now(), why, only);
   };
-  const speak = () => {
-    // What it is saying goes on before another message begins, also when its next piece came later.
-    const next = speaking ? queue.find((x) => x.id === speaking.id) : queue[0];
-    if (speaking?.node || !next) return;
-    if (!speaking) {
-      next.since ??= Date.now();
-      if (!atOnce.has(next.id) && others(GAP)) {
-        if (Date.now() - next.since > PATIENCE && !waited.has(next.id)) {
-          waited.add(next.id);
-          emit({ e: "waits", id: next.id, seconds: Math.round((Date.now() - next.since) / 1000) });
-        }
-        return;
-      }
-    }
-    queue.shift();
-    const node = audio().createBufferSource();
-    own.add(node);
-    node.buffer = next.buffer;
-    connect.call(node, mic);
-    connect.call(node, mix);
-    if (!speaking) {
-      utterances.between();
-      emit({ e: "saying", id: next.id });
-    }
-    speaking = { ...next, node, started: Date.now(), said: speaking?.said ?? [] };
-    node.onended = () => {
-      const { id, last, said, text } = speaking;
-      if (last) {
-        speaking = undefined;
-        emit({ e: "said", id });
-      } else speaking = { id, said: [...said, text], waits: Date.now() };
-    };
-    node.start();
+  seat.decided = speech.decided;
+  seat.runEnded = speech.done;
+  seat.instead = () => {
+    const stopped = speech.instead(Date.now());
+    if (stopped) stops++;
+    return stopped;
   };
-  seat.speaking = () => speaking?.id ?? null;
+  seat.speaking = () => speech.now(Date.now()).saying?.id ?? null;
 
   // A call where nothing is said or typed for long may be one that everybody forgot.
   const quietFor = () => window.potsSetup?.quiet ?? 20 * 60_000;
@@ -656,7 +652,7 @@
     captioned = Date.now();
     stirred();
     if (name) shown.set(caption.who, { name, mine });
-    if (caption.who !== me) utterances.caption(caption, Date.now());
+    if (caption.who !== me && utterances.caption(caption, Date.now()) && !mine) wordsAt = Date.now();
   };
   seat.voice = (who) => {
     if (me && who !== me) utterances.voice(who, Date.now());
@@ -682,8 +678,8 @@
   let captioned = 0;
   let deaf = 0;
   let toldDeaf = false;
-  // Sound is not speech, so it is worth telling only once: at first the captions may be in a wrong language, later they
-  // may have broken.
+  // A voice is not always someone in the call, so it is worth telling only once: at first the captions may be in a wrong
+  // language, later they may have broken.
   const DEAF_AT_FIRST = 8_000;
   const DEAF_LATER = 5 * 60_000;
   const nameOf = (p) => `${p.id}\n${p.name}`;
@@ -723,25 +719,41 @@
     state,
     doing: does(),
     people: present,
-    saying: speaking ? { id: speaking.id, soFar: soFar() } : null,
-    waiting: [...new Set(queue.map((x) => x.id))].filter((id) => id !== speaking?.id),
+    ...speech.now(Date.now()),
   });
+  // What a wake says of the call, which also tells the bot that it paused in what it said.
+  seat.told = () => {
+    speech.told(Date.now());
+    return seat.now();
+  };
+  // Whether they have gone on since words of theirs that went out at that time. The words of the bot's second ear come
+  // later than the captions of the same sound, so what counts is when those went out. When they are not alone with the
+  // bot, a voice is theirs only while Meet marks them.
+  seat.speaksOn = (who, at) => {
+    const now = Date.now();
+    if (utterances.writes((each) => each === who)) return true;
+    const { gave, marked } = utterances.lastOf(who);
+    const theirs = present.filter((p) => !p.me).length > 1 ? Math.min(marked, voice.at) : voice.at;
+    const sign = Math.max(gave, theirs);
+    return sign > Math.min(at, gave) && now - sign < 2_000;
+  };
 
   let lookedAt = Date.now();
   setInterval(() => {
     const now = Date.now();
-    const quiet = state === "in" ? seat.quietFor(now - lookedAt) : null;
-    const loud = quiet !== null;
+    // A busy computer looks seldom, and a look knows no more than what a meter holds.
+    const passed = Math.min(now - lookedAt, 700);
     lookedAt = now;
-    if (loud) {
-      loudAt = now - quiet;
+    const before = voice.at;
+    if (state === "in") listenOn(now);
+    const speaks = voice.at > before;
+    if (speaks) {
       stirred();
-      utterances.sound(loudAt);
+      utterances.sound(voice.at);
     }
     utterances.tick(now);
-    speak();
-    if (speaking?.waits && (now - speaking.waits > 15_000 || broken.has(speaking.id))) seat.stop("voice", speaking.id);
-    if (loud && now - captioned > 3_000) deaf += 50;
+    speech.tick(now, { voice, words: wordsAt, writes: utterances.writes(someone) || (ring !== undefined && utterances.waits(now)), works: now < worksUntil && now - seat.heardFrom < AWAY });
+    if (speaks && now - captioned > 3_000) deaf += passed;
     else if (now - captioned <= 3_000) deaf = 0;
     if (!toldDeaf && deaf >= (captioned ? DEAF_LATER : DEAF_AT_FIRST)) {
       toldDeaf = true;

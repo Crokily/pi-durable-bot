@@ -19,9 +19,11 @@
 (* Each wait is in memory and ends at most 10 seconds after it starts,     *)
 (* whatever a download does (fails, stalls, is stopped); what did not      *)
 (* come is left out, and what a file came to is kept for the wake. So      *)
-(* here it is part of the time between Flush and RecordWake. The code      *)
-(* decides the groups of a place one after the other; the model lets them  *)
-(* overlap, which includes that order.                                     *)
+(* here it is part of the time between Flush and RecordWake. So is the     *)
+(* wait for someone in a call who speaks on. The code decides the groups   *)
+(* of a place one after the other, except that others go ahead of one that *)
+(* waits for a speaker, or take it along as one group; the model lets      *)
+(* groups overlap and flushes at any time, which includes all of that.     *)
 (*                                                                         *)
 (* Some events the log decides as it writes them, with no wake (LogOnly): *)
 (* the bot's own, deletes, a click that opened a form, receipts of the     *)
@@ -164,11 +166,12 @@ Apply ==
 
 \* The waker's timer fires: the whole batch is decided, with a reason. Reading its text, waiting for the images the judge
 \* may see, asking the judge and waiting for its files come before RecordWake and change nothing the model tracks (saved
-\* files are not in it); a crash in that time leaves the events undecided.
+\* files are not in it); a crash in that time leaves the events undecided. In a call, a wake also takes the waiting edits
+\* of the messages it shows, and what the people it shows have said since, and leaves the rest of the batch, so it can be any part of it.
 Flush ==
-    /\ batch # {}
-    /\ \E r \in Reasons : deciding' = deciding \cup {[events |-> batch, reason |-> r, id |-> <<>>, step |-> "record"]}
-    /\ batch' = {}
+    /\ \E taken \in (SUBSET batch) \ {{}}, r \in Reasons :
+        /\ deciding' = deciding \cup {[events |-> taken, reason |-> r, id |-> <<>>, step |-> "record"]}
+        /\ batch' = batch \ taken
     /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, wakes, woken, queue, crashes>>
 
 \* The wake ID is "<reason>:<place>:<row ID of the last event>".

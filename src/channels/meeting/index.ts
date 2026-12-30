@@ -12,12 +12,14 @@ import {
   type ChannelEnv,
   type ChannelSink,
   type Happening,
+  type Heard,
   type LiveCalls,
   NotSent,
   type PersonInfo,
   type PlaceInfo,
   type Scene,
   type SentMessage,
+  type StoodBack,
   type WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome } from "../../core/env-file.ts";
@@ -107,6 +109,7 @@ interface Call {
   sound: number;
   readonly spoken: Record<Address, string>;
   language?: string;
+  stoodBack?: StoodBack | undefined;
 }
 
 interface Ears {
@@ -119,11 +122,12 @@ interface Stretch {
   readonly unheardFrom: number;
   readonly to: number;
   readonly ears: Ears;
+  readonly correctedAt?: number;
 }
 
 interface SeatNow {
   readonly people: readonly Person[];
-  readonly saying: { readonly id: Address; readonly soFar: string } | null;
+  readonly saying: { readonly id: Address; readonly soFar: string; readonly held?: true } | null;
   readonly waiting: readonly Address[];
 }
 
@@ -154,6 +158,8 @@ const OVER: ReadonlySet<CallState> = new Set(["refused", "removed", "out"]);
 const others = (room: Room) => room.people.filter((person) => !person.me);
 
 const typed = (call: Call, to: Address) => to.startsWith(`${call.place}/chat`);
+
+const sentAt = (spoken: Address) => parseInt(spoken.slice(spoken.lastIndexOf("-") + 1), 36);
 
 function earsText({ captions, second, heard }: Ears): string {
   if (!second) return captions || "(Meet took these words back)";
@@ -213,6 +219,12 @@ class MeetingChannel implements ChannelAdapter {
     leave: async () => {
       if (this.#room) await this.#leave(this.#room);
     },
+    spokenAloud: (message) => this.#inside(message) && !typed(this.#room!.call, message),
+    speaksOn: ({ message, person, at }) => this.#seat(message, `speaksOn?.(${JSON.stringify(person?.slice(this.id.length + 2))}, ${at})`).then((speaks) => speaks === true),
+    decided: (heard, woke) => void this.#decided(heard, woke),
+    runEnded: (place) => void this.#seat(place, "runEnded?.()"),
+    stoodBack: (place) => (this.#last?.place === place ? this.#last.stoodBack : undefined),
+    comesBack: (place, since) => this.#comesBack(place, since),
   };
 
   readonly working: WorkingSign = {
@@ -285,15 +297,19 @@ class MeetingChannel implements ChannelAdapter {
     const { place } = call;
     const about = { at: Date.now(), place: this.#place(call), sendId, ...(this.me ? { person: this.me } : {}) };
     if (line || typed(call, to)) {
+      const since = call.stoodBack?.since;
       const id = await this.#type(room, message);
       const address = `${place}/chat/${id}`;
+      if (!line) await this.#comesBack(place, since);
       return { message: address, place, raw: { ...about, e: "own", message: address, text: TYPED + message } satisfies Raw };
     }
     this.#newestSpoken = Math.max(about.at, this.#newestSpoken + 1);
     const address = `${place}/own-${this.#newestSpoken.toString(36)}`;
+    const ready = this.#dropHeld(room, Object.keys(call.spoken)).then(() => this.#save(room));
     call.spoken[address] = message;
-    await this.#save(room);
-    room.voiceWork = room.voiceWork.then(() => this.#say(room, address, message));
+    const kept = ready.then(() => true, () => false);
+    room.voiceWork = Promise.all([room.voiceWork, kept]).then(([, isKept]) => (isKept ? this.#say(room, address, message) : undefined));
+    await ready;
     return { message: address, place, raw: { ...about, e: "own", message: address, text: message } satisfies Raw };
   }
 
@@ -301,7 +317,9 @@ class MeetingChannel implements ChannelAdapter {
     const room = this.#room;
     if (!room || !this.#inside(message)) throw new NotSent(NOT_IN_A_CALL);
     if (remove) throw new Error("a reaction in a call goes away by itself");
+    const since = room.call.stoodBack?.since;
     done(await this.#press(room, `react(${JSON.stringify(emoji)})`));
+    await this.#comesBack(room.call.place, since);
     const at = Date.now();
     await this.#sink?.receive(`own-reaction:${at}`, { e: "reacted", at, place: this.#place(room.call), message, emoji } satisfies Raw);
   }
@@ -314,12 +332,18 @@ class MeetingChannel implements ChannelAdapter {
     switch (method) {
       case "leave":
         return this.#leave(room);
-      case "present":
-        return this.#present(room, params);
+      case "present": {
+        const since = room.call.stoodBack?.since;
+        const shown = (await this.#present(room, params)) as Answer;
+        if (shown.done && params.stop !== true) await this.#comesBack(room.call.place, since);
+        return shown;
+      }
       case "stop":
         return this.#stopSpeaking(room);
       case "speak":
         return this.#speakNow(room);
+      case "stepBack":
+        return this.#stepBack(room, params);
       case "microphone":
       case "camera":
       case "hand":
@@ -336,7 +360,7 @@ class MeetingChannel implements ChannelAdapter {
         if (!text(params.button)) throw new Error('press needs "button": its name on the page');
         return done(await this.#press(room, `press(${JSON.stringify(params.button)})`));
     }
-    if (!method.includes(".")) throw new Error(`unknown method ${method}: join, leave, present, stop, speak, microphone, camera, hand, admit, record, captions, look, press, or a Chrome DevTools method such as Runtime.evaluate`);
+    if (!method.includes(".")) throw new Error(`unknown method ${method}: join, leave, present, stop, speak, stepBack, microphone, camera, hand, admit, record, captions, look, press, or a Chrome DevTools method such as Runtime.evaluate`);
     const { tab, ...rest } = params;
     if (tab === "shared" && !room.shared) throw new Error("you present nothing now");
     if (/^(Target|Browser)\./.test(method)) return room.browser.send(method, rest);
@@ -357,11 +381,14 @@ class MeetingChannel implements ChannelAdapter {
     const others = (this.#room?.call === call ? this.#room.people : []).filter((person) => !person.me).map((person) => person.name || "someone");
     const bot = this.#env.botName;
     const secondEar = this.#transcribe ? ` "Captions" is what Google Meet wrote, "Second ear" what a speech model of ${bot} heard of the same sound.` : "";
+    const back = call.stoodBack
+      ? ` ${bot} has stepped back, because the people here began to talk with each other, or with someone beside them whose words come under the same name. Such words are not for ${bot}. When somebody calls ${bot}, asks something of ${bot}, or goes on with what they and ${bot} were doing before that, the words are for ${bot} again.`
+      : "";
     return {
       address: place,
       name,
       kind: "call",
-      description: `A live call. In it now: ${[...others, `${bot} (this team member)`].join(", ")}. What people say comes as text that a machine made from their speech: names and words of another language are often wrong, also the name ${bot}.${secondEar} A text that starts with "${TYPED.trim()}" was typed.`,
+      description: `A live call. In it now: ${[...others, `${bot} (this team member)`].join(", ")}. What people say comes as text that a machine made from their speech: names and words of another language are often wrong, also the name ${bot}.${secondEar} A text that starts with "${TYPED.trim()}" was typed.${back}`,
     };
   }
 
@@ -369,8 +396,54 @@ class MeetingChannel implements ChannelAdapter {
     return room.tab.run<T>(`potsSite.${action}`);
   }
 
+  async #seat(at: Address, action: string): Promise<unknown> {
+    return this.#inside(at) ? this.#room!.tab.run(`potsSeat.${action}`).catch(() => undefined) : undefined;
+  }
+
   async #thinks(at: Address, on: boolean): Promise<void> {
-    if (this.#inside(at)) await this.#room!.tab.run(`potsSeat.thinks(${on})`).catch(() => {});
+    await this.#seat(at, `thinks(${on})`);
+  }
+
+  async #decided(heard: readonly Heard[], woke: boolean): Promise<void> {
+    const room = this.#room;
+    if (!room) return;
+    if (!woke) await Promise.all(heard.map(({ message }) => message && room.listening.get(message)));
+    const known = heard.filter(({ message, at }) => woke || !message || !((room.stretches.get(message)?.correctedAt ?? 0) > at));
+    const before = `${room.call.place}/${room.call.epoch}-`;
+    const idOf = ({ message, at }: Heard) => (!message || message.startsWith(`${before}lost-`) ? `lost-${at}` : message.slice(before.length));
+    if (this.#room === room) await this.#seat(room.call.place, `decided?.(${JSON.stringify(known.map((each) => [idOf(each), each.at]))}, ${woke})`);
+  }
+
+  async #stepBack(room: Room, params: Params): Promise<unknown> {
+    const { call } = room;
+    if (call.state !== "in") throw new Error(NOT_IN_A_CALL);
+    const given = params.names ?? [];
+    if (!Array.isArray(given) || !given.every((name) => text(name))) throw new Error('stepBack takes "names": a list of what people call you there');
+    const names = [...new Set([this.#env.botName, ...given.map((name) => text(name)!)])];
+    call.stoodBack = { since: Math.max(Date.now(), this.#newestSpoken + 1), names };
+    await this.#save(room);
+    await this.#seat(call.place, "back?.(true)");
+    return { done: true, wakesAtOnce: names };
+  }
+
+  async #comesBack(place: Address, since: number | undefined): Promise<void> {
+    const call = this.#last;
+    if (!call?.stoodBack || call.place !== place || call.stoodBack.since !== since) return;
+    call.stoodBack = undefined;
+    if (this.#room?.call !== call) return;
+    await this.#save(this.#room).catch((error: unknown) => this.#env.log("that the bot is back in the call was not kept", { error: String(error) }));
+    await this.#seat(place, "back?.(false)");
+  }
+
+  async #dropHeld(room: Room, before: readonly Address[]): Promise<void> {
+    if (before.length && (await this.#seat(room.call.place, "instead?.()")) === true) await this.#unmade(room, before);
+  }
+
+  async #unmade(room: Room, ids: readonly Address[]): Promise<number> {
+    await this.#read();
+    const stillMade = ids.filter((id) => room.call.spoken[id] !== undefined);
+    for (const id of stillMade) await this.#unsaid(room.call, id, "stopped");
+    return stillMade.length;
   }
 
   async #join(params: Params): Promise<unknown> {
@@ -414,6 +487,7 @@ class MeetingChannel implements ChannelAdapter {
         keeps: typeof params.record === "boolean" ? params.record : same ? before.keeps : true,
         sound: 0,
         spoken: {},
+        ...(same && before.stoodBack ? { stoodBack: before.stoodBack } : {}),
         ...(text(params.language) ? { language: text(params.language)! } : {}),
       };
       this.#last = call;
@@ -602,8 +676,11 @@ class MeetingChannel implements ChannelAdapter {
       case "deaf":
         await receive({ secondEar: this.#transcribe !== undefined });
         return;
-      case "saying":
+      case "saying": {
+        const { stoodBack } = call;
+        if (stoodBack && sentAt(String(id)) >= stoodBack.since) await this.#comesBack(call.place, stoodBack.since);
         return;
+      }
       default:
         await receive();
     }
@@ -613,6 +690,7 @@ class MeetingChannel implements ChannelAdapter {
     const { call } = room;
     const failed = (what: string) => (error: unknown) => this.#env.log(what, { error: String(error) });
     call.lastIn = Date.now();
+    void this.#seat(call.place, `back?.(${call.stoodBack !== undefined})`);
     void (async () => {
       const why = (await room.tab.run<string | null>("potsSeat.dress()")) ?? this.#pictureFailed;
       if (why) await this.#tell(call, `picture:${call.epoch}`, `Your own picture could not be shown in the call, so the usual one is: ${why}`);
@@ -691,8 +769,8 @@ class MeetingChannel implements ChannelAdapter {
     if (!room || !this.#inside(place)) return { inside: false, people: [], sends: "Nothing can be said or typed there now.", recordings: [] };
     void this.#thinks(place, true);
     const { spoken } = room.call;
-    const [shot, now] = await Promise.all([this.#pictureNow(room, FRESH_PICTURE_MS), room.tab.run<SeatNow>("potsSeat.now()").catch(() => undefined)]);
-    const saying = now?.saying && spoken[now.saying.id] !== undefined ? { text: spoken[now.saying.id]!, soFar: now.saying.soFar } : undefined;
+    const [shot, now] = await Promise.all([this.#pictureNow(room, FRESH_PICTURE_MS), room.tab.run<SeatNow>("(potsSeat.told ?? potsSeat.now)()").catch(() => undefined)]);
+    const saying = now?.saying && spoken[now.saying.id] !== undefined ? { text: spoken[now.saying.id]!, soFar: now.saying.soFar, ...(now.saying.held ? { held: true as const } : {}) } : undefined;
     const waiting = Object.entries(spoken).flatMap(([id, message]) => (id === now?.saying?.id ? [] : [message]));
     return {
       inside: true,
@@ -700,6 +778,7 @@ class MeetingChannel implements ChannelAdapter {
       sends: this.#sends(place),
       ...(saying ? { saying } : {}),
       ...(waiting.length ? { waiting } : {}),
+      ...(room.call.stoodBack ? { stoodBack: room.call.stoodBack } : {}),
       ...("data" in shot ? { picture: await this.#given(room, await this.#smaller(room, shot.data)) } : { noPicture: shot.why }),
       recordings: room.recorder?.recordings ?? [],
     };
@@ -737,20 +816,17 @@ class MeetingChannel implements ChannelAdapter {
 
   async #speakNow(room: Room): Promise<unknown> {
     const { saying } = await room.tab.run<SeatNow>("potsSeat.now()");
-    const waiting = Object.keys(room.call.spoken).filter((id) => id !== saying?.id);
+    const waiting = Object.keys(room.call.spoken).filter((id) => id !== saying?.id || saying.held);
     if (waiting.length === 0) return { done: false, why: "nothing of yours waits to be said" };
     await room.tab.run(`potsSeat.hurry(${JSON.stringify(waiting)})`);
     return { done: true, now: waiting.map((id) => room.call.spoken[id]) };
   }
 
   async #stopSpeaking(room: Room): Promise<{ stopped: boolean }> {
-    const { call } = room;
-    const toSay = Object.keys(call.spoken);
+    const toSay = Object.keys(room.call.spoken);
     const cut = await room.tab.run<boolean>("potsSeat.stop()");
-    await this.#read();
-    const stillMade = toSay.filter((id) => call.spoken[id] !== undefined);
-    for (const id of stillMade) await this.#unsaid(call, id, "stopped");
-    return { stopped: cut || stillMade.length > 0 };
+    const unmade = await this.#unmade(room, toSay);
+    return { stopped: cut || unmade > 0 };
   }
 
   async #unsaid(call: Call, id: Address, why: string): Promise<void> {
@@ -844,15 +920,17 @@ class MeetingChannel implements ChannelAdapter {
       const heard = [latest.ears.heard, words].filter(Boolean).join(" ");
       const second = latest.to > now.to ? "works" : words === undefined ? "failed" : words ? "done" : "none";
       const ears: Ears = { ...latest.ears, ...(heard ? { heard } : {}), second };
-      room.stretches.set(message, { ...latest, unheardFrom: words === undefined ? now.unheardFrom : to, ears });
+      const same = !words || sameWords(heard, ears.captions ?? "");
+      const at = Date.now();
+      room.stretches.set(message, { ...latest, unheardFrom: words === undefined ? now.unheardFrom : to, ears, ...(same ? {} : { correctedAt: at }) });
       if (!words && second === "works") continue;
       await this.#sink?.receive(`heard:${message}:${to}`, {
         e: "edit",
-        at: Date.now(),
+        at,
         place: this.#place(room.call),
         message,
         ears,
-        sameWords: !words || sameWords(heard, ears.captions ?? ""),
+        sameWords: same,
         ...(person ? { person } : {}),
       } satisfies Raw);
     }
@@ -862,12 +940,14 @@ class MeetingChannel implements ChannelAdapter {
   async #listenToLost(room: Room, line: PageLine, person: PersonInfo | undefined): Promise<void> {
     const words = await this.#heard(room, line.from! - AROUND_WORDS_MS, line.to! + AROUND_WORDS_MS);
     if (this.#room !== room) return;
-    const message = `${room.call.place}/${room.call.epoch}-lost-${line.n}`;
+    const id = `lost-${line.n}`;
+    const message = `${room.call.place}/${room.call.epoch}-${id}`;
     const base = { at: line.at, place: this.#place(room.call), ...(person ? { person } : {}) };
     await this.#sink?.receive(
       `heard:${message}`,
       words ? ({ e: "message", message, ears: { second: "done", heard: words }, ...base } satisfies Raw) : ({ e: "lost", ears: { second: words === undefined ? "failed" : "none" }, ...base } satisfies Raw),
     );
+    if (words === "") await this.#seat(room.call.place, `decided?.([["lost-${line.at}", ${line.at}]], false)`);
   }
 
   async #heard(room: Room, from: number, to: number): Promise<string | undefined> {
@@ -1076,11 +1156,17 @@ function happenings(raw: Raw): Happening[] {
     case "lost":
       return [{ ...base, ...by, kind: "system", fromMe: false, text: `(someone spoke here, and Meet wrote no words for it${raw.ears ? `; the second ear ${raw.ears.second === "failed" ? "failed" : "heard none"}` : ""})` }];
     case "waits":
-      return [told(`This still waits to be said, because the call has not been quiet for half a second in the last ${raw.seconds} s, by speech or by noise: "${raw.text}" It is said at the next quiet moment. speak says it now, stop drops it.`)];
+      return [
+        told(
+          raw.said === undefined
+            ? `This still waits to be said, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" It is said at the next pause. speak says it now, stop drops it.`
+            : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause after you are done. speak says it now, stop ends it.`,
+        ),
+      ];
     case "drew":
       return [told(`What you drew in your picture failed, so the usual one is back: ${raw.text}`)];
     case "deaf":
-      return [told(`There is sound in the call, but no captions come. If people are speaking, the captions are off, or set to another language than theirs. ${raw.secondEar ? "Your second ear listens all the same." : "Until that changes you hear nothing."} You are told this once in a call.`)];
+      return [told(`Someone speaks in the call, but no captions come: they are off, or set to another language. ${raw.secondEar ? "Your second ear listens all the same." : "Until that changes you hear nothing."} You are told this once in a call.`)];
     case "unread":
       return [told(`Some captions came in a form that the script of this site cannot read (${raw.text}), so you may miss words. The picture of the call shows them. You are told this once in a call.`)];
     case "leash":

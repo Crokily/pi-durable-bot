@@ -178,11 +178,27 @@ export interface Scene {
   readonly inside: boolean;
   readonly people: readonly string[];
   readonly sends: string;
-  readonly saying?: { readonly text: string; readonly soFar: string };
+  readonly saying?: { readonly text: string; readonly soFar: string; readonly held?: true };
   readonly waiting?: readonly string[];
+  readonly stoodBack?: StoodBack;
   readonly picture?: string;
   readonly noPicture?: string;
   readonly recordings: readonly Recording[];
+}
+
+export interface StoodBack {
+  readonly since: number;
+  readonly names: readonly string[];
+}
+
+export interface Heard {
+  readonly message?: Address;
+  readonly at: number;
+}
+
+export interface Words extends Heard {
+  readonly message: Address;
+  readonly person?: Address;
 }
 
 export interface LiveCalls {
@@ -190,6 +206,12 @@ export interface LiveCalls {
   scene(place: Address): Promise<Scene | undefined>;
   picture(name: string): Uint8Array | undefined;
   leave(): Promise<void>;
+  spokenAloud(message: Address): boolean;
+  speaksOn(words: Words): Promise<boolean>;
+  decided(heard: readonly Heard[], woke: boolean): void;
+  runEnded(place: Address): void;
+  stoodBack(place: Address): StoodBack | undefined;
+  comesBack(place: Address, since: number): Promise<void>;
 }
 
 export interface ChannelAdapter {

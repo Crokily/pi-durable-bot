@@ -1556,8 +1556,9 @@ export class Bot implements WakeTarget {
   #showNewest(place: Address): void {
     let newest: Typing | undefined;
     for (const typing of this.#typing.values()) if (typing.place === place && typing.shown && (!newest || later(typing, newest))) newest = typing;
-    if (newest) this.#working.start(place, newest.at, newest.since);
-    else if (!showsWork(this.#gateway, place) || this.#workingChildren([place]).length === 0) this.#working.stop(place);
+    if (newest) return this.#working.start(place, newest.at, newest.since);
+    this.#gateway.channels.find((channel) => channel.owns(place))?.live?.runEnded(place);
+    if (!showsWork(this.#gateway, place) || this.#workingChildren([place]).length === 0) this.#working.stop(place);
   }
 
   #followRun(inputs: readonly string[] | undefined): void {

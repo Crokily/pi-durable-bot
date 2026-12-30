@@ -1,5 +1,5 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
-import type { Address, FileInfo, Happening, PlaceInfo } from "../core/channel.ts";
+import type { Address, FileInfo, Happening, Heard, LiveCalls, PlaceInfo, StoodBack, Words } from "../core/channel.ts";
 import { type Judge, type JudgeAnswer, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, OwnMessage, Happened, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -34,6 +34,14 @@ const CALL_CONTEXT_MESSAGES = 100;
 
 const JUDGE_REST_MS = 30_000;
 
+const SPEAKS_ON_MS = 10_000;
+
+const LOOK_EVERY_MS = 200;
+
+const LOOK_MS = 1_000;
+
+const STOOD_BACK_THRESHOLD = 0.5;
+
 export const DELIVER_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
 
 export const ANSWER_KINDS: ReadonlySet<string> = new Set(["interaction", "command", "form"]);
@@ -65,6 +73,7 @@ interface WaitedImage {
 
 interface AskAgain {
   readonly at: number;
+  readonly stoodBackSince: number | undefined;
   readonly words: readonly string[];
 }
 
@@ -73,6 +82,19 @@ interface Batch {
   readonly ids: Set<number>;
   readonly spans: Tracer.AnySpan[];
   readonly first: number;
+}
+
+interface Verdict {
+  readonly reason: PlaceWakeReason;
+  readonly judged?: PlaceWake["judged"];
+}
+
+type Unwanted = "judge_no" | "log";
+
+interface Held {
+  readonly batch: Batch;
+  readonly verdict: Verdict;
+  readonly until: number;
 }
 
 export class Waker extends Context.Service<
@@ -99,6 +121,8 @@ export class Waker extends Context.Service<
       const lastDecision = new Map<string, Fiber.Fiber<void>>();
       const timers = yield* FiberMap.make<string>();
       const askAgain = new Map<string, AskAgain>();
+      const held = new Map<string, Held>();
+      const looks = yield* FiberMap.make<string>();
       let judgeFailed: { readonly at: number; readonly error: string } | undefined;
       const deciding = yield* FiberSet.make();
       let target: WakeTarget | undefined;
@@ -106,6 +130,8 @@ export class Waker extends Context.Service<
       const hooks: WakerHooks = {};
 
       let stopping = Deferred.makeUnsafe<void>();
+
+      const liveAt = (place: Address): LiveCalls | undefined => channels.list().find((channel) => channel.owns(place))?.live;
 
       const handOver = (bot: WakeTarget, wake: PlaceWake) =>
         Effect.gen(function* () {
@@ -131,13 +157,78 @@ export class Waker extends Context.Service<
           }
           const { submission, run } = delivered;
           hooks.afterDeliver?.(wake.id);
+          const live = liveAt(wake.place.address);
+          const back = wake.called && wake.scene?.stoodBack;
+          if (live && back) yield* quietly("the bot did not come back in the call", () => live.comesBack(wake.place.address, back.since));
+          live?.decided(heardIn(wake.events), true);
           yield* log.wakeDelivered(wake.id);
           if (span) wakeSpans.remember(submission, span, telemetry.spanOfCarrier(run));
           yield* Effect.annotateCurrentSpan({ reason: wake.reason, wake: wake.id, submission });
           config.print("wake", { reason: wake.reason, place: wake.place.address, events: wake.events.length });
         });
 
-      const decide = (batch: Batch) => {
+      const quietly = (what: string, work: () => Promise<void>) =>
+        Effect.promise(() => work().catch((error: unknown) => config.print(what, { error: message(error) })));
+
+      const speaksOn = (live: LiveCalls, { events }: Batch) => {
+        const newest = new Map(wordsOf(events).flatMap((words) => (live.spokenAloud(words.message) ? [[words.person, words] as const] : [])));
+        return Effect.promise(async () => (await Promise.all([...newest.values()].map((words) => live.speaksOn(words).catch(() => false)))).some(Boolean)).pipe(
+          Effect.timeoutOrElse({ duration: LOOK_MS, orElse: () => Effect.succeed(false) }),
+        );
+      };
+
+      const holdsUntil = (live: LiveCalls, { events }: Batch): number => {
+        const words = wordsOf(events);
+        if (!words.every(({ message }) => live.spokenAloud(message))) return -Infinity;
+        return Math.min(...words.map(({ at }) => at)) + SPEAKS_ON_MS;
+      };
+
+      const takeHeld = (key: string) =>
+        Effect.gen(function* () {
+          const waits = held.get(key);
+          held.delete(key);
+          yield* FiberMap.remove(looks, key);
+          return waits;
+        });
+
+      const hold = (key: string, waits: Held) =>
+        Effect.gen(function* () {
+          if (stopped) return;
+          held.set(key, waits);
+          yield* FiberMap.run(
+            looks,
+            key,
+            Effect.gen(function* () {
+              for (;;) {
+                const left = waits.until - (yield* Clock.currentTimeMillis);
+                if (left > 0) yield* Effect.sleep(Math.min(LOOK_EVERY_MS, left));
+                const live = liveAt(key);
+                if (left <= LOOK_EVERY_MS || !live || !(yield* speaksOn(live, waits.batch))) break;
+              }
+              yield* inTurn(
+                key,
+                Effect.gen(function* () {
+                  const [live, next] = [liveAt(key), batches.get(key)];
+                  if (stopped || held.get(key) !== waits || (live && next && hasWords(live, next))) return;
+                  held.delete(key);
+                  yield* decide(waits.batch, waits, true);
+                }),
+              );
+            }),
+          );
+        });
+
+      const nameSaid = (back: StoodBack | undefined, events: readonly UndecidedEvent[]) =>
+        Effect.gen(function* () {
+          if (!back) return false;
+          for (const event of newestOfEach(events)) {
+            if (event.message === null || !event.text || !back.names.some((name) => saysName(event.text!, name))) continue;
+            if (((yield* log.message(event.message))?.at ?? event.at) >= back.since) return true;
+          }
+          return false;
+        });
+
+      const decide = (batch: Batch, before?: Held, over = false): Effect.Effect<void, NoWakeTarget | DeliverError | LogError> => {
         const all = batch.events;
         const call = all[0]!.place_kind === "call";
         const events = call ? newestOfEach(all) : all;
@@ -149,23 +240,30 @@ export class Waker extends Context.Service<
             ? { address: first.place, kind: first.place_kind ?? "channel", ...(first.place_name ? { name: first.place_name } : {}) }
             : { address: `${first.channel}:`, kind: "channel", name: first.channel };
           const ids = all.map((event) => event.id);
-          const id = (reason: string) => `${reason}:${place.address}:${ids.at(-1)}`;
+          const live = call ? liveAt(place.address) : undefined;
           yield* Effect.annotateCurrentSpan({ place: place.address, events: ids.join(",") });
 
           const deliver = (reason: PlaceWakeReason, decision: string, judged?: PlaceWake["judged"]) =>
             Effect.gen(function* () {
+              const waits = call ? yield* takeHeld(place.address) : undefined;
+              const shown = [...(waits?.batch.events ?? []), ...all];
+              const came = call ? [...shown, ...takeWaitingWords(place.address, shown)] : shown;
+              const events = call ? newestOfEach(came) : came;
+              const ids = came.map((event) => event.id);
               const files = yield* Effect.forEach(events, (event) => attachments.files(event), { concurrency: "unbounded" });
               if (reason !== "steer" && bot.isWorkingOn(place.address)) {
                 reason = "steer";
                 decision = "steer";
                 judged = undefined;
               }
-              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed({})], { concurrency: "unbounded" });
-              const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}), ...now };
+              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed<Pick<PlaceWake, "scene" | "since">>({})], { concurrency: "unbounded" });
+              const called = yield* nameSaid(now.scene?.stoodBack, came);
+              const wake: PlaceWake = { id: `${reason}:${place.address}:${ids.at(-1)}`, reason, place, ...content, ...(judged ? { judged } : {}), ...now, ...(called ? { called } : {}) };
               yield* onceFree(log.recordWake(wake, ids, decision));
               yield* handOver(bot, wake);
             });
 
+          if (before && over) return yield* deliver(before.verdict.reason, before.verdict.reason, before.verdict.judged);
           if (!call && bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
           if (place.kind === "dm" && events.some(known)) return yield* deliver("dm", "dm");
           if (events.some((event) => event.mentions_me)) return yield* deliver("mention", "mention");
@@ -177,35 +275,73 @@ export class Waker extends Context.Service<
               Effect.tapError((failure) => Effect.sync(() => config.print("judge failed", { place: place.address, error: failureText(failure) }))),
               Effect.result,
             );
-          const now = yield* Clock.currentTimeMillis;
-          const set = config.judge();
-          const judge = call && judgeFailed && now < judgeFailed.at + JUDGE_REST_MS ? undefined : set;
-          let answer = judge && (yield* ask(judge));
-          if (answer && Result.isSuccess(answer)) judgeFailed = undefined;
-          else if (answer && call) judgeFailed = { at: now, error: failureText(answer.failure) };
-          const own = call && (!answer || Result.isFailure(answer)) ? config.callJudge?.() : undefined;
-          if (own) answer = yield* ask(own);
-          const again = answer && Result.isSuccess(answer) ? answer.success.again : undefined;
-          if (again) askAgain.set(place.address, { at: now + again.inMs, words: again.words });
-          else askAgain.delete(place.address);
-          if (!answer) return yield* deliver("heard", "heard");
-          if (Result.isFailure(answer)) return yield* deliver("relevant", "relevant", { error: failureText(answer.failure) });
-          const { related, respond } = answer.success;
-          config.print("judge", { place: place.address, events: ids.length, related, respond });
-          const by = own ? { by: "own model" as const, ...(set && judgeFailed ? { judgeError: judgeFailed.error } : {}) } : {};
-          if (wanted(answer.success, settings)) return yield* deliver("relevant", "relevant", { ...answer.success, ...by });
+          const named = yield* nameSaid(live?.stoodBack(place.address), all);
+          const unjudged = (verdict: Verdict): Verdict | Unwanted => (live?.stoodBack(place.address) ? "log" : verdict);
+          const judging: Effect.Effect<Verdict | Unwanted, LogError> = Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            const set = config.judge();
+            const judge = call && judgeFailed && now < judgeFailed.at + JUDGE_REST_MS ? undefined : set;
+            let answer = judge && (yield* ask(judge));
+            if (answer && Result.isSuccess(answer)) judgeFailed = undefined;
+            else if (answer && call) judgeFailed = { at: now, error: failureText(answer.failure) };
+            const own = call && (!answer || Result.isFailure(answer)) ? config.callJudge?.() : undefined;
+            if (own) answer = yield* ask(own);
+            const again = answer && Result.isSuccess(answer) ? answer.success.again : undefined;
+            const back = live?.stoodBack(place.address);
+            if (again) askAgain.set(place.address, { at: now + again.inMs, stoodBackSince: back?.since, words: again.words });
+            else askAgain.delete(place.address);
+            if (!answer) return unjudged({ reason: "heard" });
+            if (Result.isFailure(answer)) return unjudged({ reason: "relevant", judged: { error: failureText(answer.failure) } });
+            const { related, respond } = answer.success;
+            config.print("judge", { place: place.address, events: ids.length, related, respond });
+            const by = own ? { by: "own model" as const, ...(set && judgeFailed ? { judgeError: judgeFailed.error } : {}) } : {};
+            const needed = back ? { ...settings, judgeThreshold: Math.max(STOOD_BACK_THRESHOLD, settings.judgeThreshold) } : settings;
+            return wanted(answer.success, needed) ? { reason: "relevant", judged: { ...answer.success, ...by } } : "judge_no";
+          });
+          const waits = before ?? (call ? held.get(place.address) : undefined);
+          const inTime = waits
+            ? Effect.timeoutOrElse(judging, {
+                duration: Math.max(0, waits.until - (yield* Clock.currentTimeMillis)),
+                orElse: () => Effect.succeed(before?.verdict.reason === "mention" ? unjudged({ reason: "heard" }) : waits.verdict),
+              })
+            : judging;
+          const verdict = named ? ({ reason: "mention" } as const) : yield* inTime;
+          if (typeof verdict !== "string") {
+            if (live) {
+              const until = holdsUntil(live, batch);
+              if ((yield* Clock.currentTimeMillis) < until && (yield* speaksOn(live, batch))) {
+                yield* Effect.annotateCurrentSpan({ reason: "speaks on" });
+                return yield* hold(place.address, { batch, verdict, until });
+              }
+            }
+            return yield* deliver(verdict.reason, verdict.reason, verdict.judged);
+          }
           if (!call && bot.isWorkingOn(place.address, events.flatMap(within))) return yield* deliver("steer", "steer");
-          yield* log.setWake(ids, "judge_no");
-          yield* Effect.annotateCurrentSpan({ reason: "judge_no" });
+          yield* log.setWake(ids, verdict);
+          live?.decided(heardIn(events), false);
+          yield* Effect.annotateCurrentSpan({ reason: verdict });
         }).pipe(
           Effect.ensuring(Effect.forEach(events, (event) => attachments.drop(event), { discard: true })),
           Effect.withSpan("wake", { root: true, links: batch.spans.map((span) => ({ span, attributes: { [LINK]: "event" } })) }),
         );
       };
 
+      const takeWaitingWords = (key: string, shown: readonly UndecidedEvent[]): UndecidedEvent[] => {
+        const batch = batches.get(key);
+        if (!batch) return [];
+        const live = liveAt(key);
+        const aloud = ({ person, message }: UndecidedEvent) => person !== null && message !== null && live?.spokenAloud(message) === true;
+        const speakers = new Set(shown.filter(aloud).map(({ person }) => person));
+        const taken = batch.events.filter((event) => (event.kind === "edit" && shown.some(({ message }) => message === event.message)) || (aloud(event) && speakers.has(event.person)));
+        const events = batch.events.filter((event) => !taken.includes(event));
+        if (events.length) batches.set(key, { ...batch, events });
+        else batches.delete(key);
+        return taken;
+      };
+
       const gathersFor = (key: string, batch: Batch, now: number): number => {
         const again = askAgain.get(key);
-        if (!again) return 0;
+        if (!again || again.stoodBackSince !== liveAt(key)?.stoodBack(key)?.since) return 0;
         const said = (event: UndecidedEvent, word: string) => event.text?.toLowerCase().includes(word.toLowerCase());
         if (batch.events.some((event) => atOnce(event) || again.words.some((word) => said(event, word)))) return 0;
         return Math.max(0, again.at - now);
@@ -213,9 +349,8 @@ export class Waker extends Context.Service<
 
       const callNow = (place: Address, ids: readonly number[]) =>
         Effect.gen(function* () {
-          const live = channels.list().find((channel) => channel.owns(place))?.live;
           const [scene, { count, newest }] = yield* Effect.all(
-            [Effect.promise(async () => live?.scene(place).catch(() => undefined)), log.sinceLastWake(place, ids, SINCE_IN_CALL)],
+            [Effect.promise(async () => liveAt(place)?.scene(place).catch(() => undefined)), log.sinceLastWake(place, ids, SINCE_IN_CALL)],
             { concurrency: "unbounded" },
           );
           const happened = newest.map((event): Happened => ({
@@ -479,29 +614,43 @@ export class Waker extends Context.Service<
           Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => config.print("wake decision failed", { place, error: failureText(Cause.squash(cause)) })),
         );
 
-      const flush = (key: string): Effect.Effect<void> =>
+      const inTurn = <E>(key: string, work: Effect.Effect<void, E>): Effect.Effect<void> =>
         Effect.uninterruptible(
           Effect.suspend(() => {
-            const batch = batches.get(key);
-            if (!batch) return Effect.void;
-            const call = batch.events[0]!.place_kind === "call";
-            if (!call) batches.delete(key);
             const previous = lastDecision.get(key);
             const decision = Effect.gen(function* () {
               if (previous) {
                 yield* Fiber.await(previous);
                 if (stopped) return;
               }
-              if (!call) return yield* decide(batch);
-              const newest = batches.get(key);
-              if (!newest) return;
-              const wait = gathersFor(key, newest, yield* Clock.currentTimeMillis);
-              if (wait > 0) return void (yield* FiberMap.run(timers, key, Effect.andThen(Effect.sleep(wait), flush(key))));
-              yield* FiberMap.remove(timers, key);
-              batches.delete(key);
-              yield* decide(newest);
+              yield* work;
             }).pipe(reportFailure(key));
             return Effect.map(FiberSet.run(deciding, decision), (fiber) => void lastDecision.set(key, fiber));
+          }),
+        );
+
+      const inCall = (key: string) =>
+        Effect.gen(function* () {
+          const newest = batches.get(key);
+          if (!newest) return;
+          const live = liveAt(key);
+          const now = yield* Clock.currentTimeMillis;
+          const wait = held.has(key) || (yield* nameSaid(live?.stoodBack(key), newest.events)) ? 0 : gathersFor(key, newest, now);
+          if (wait > 0) return void (yield* FiberMap.run(timers, key, Effect.andThen(Effect.sleep(wait), flush(key))));
+          yield* FiberMap.remove(timers, key);
+          batches.delete(key);
+          const before = live && hasWords(live, newest) ? yield* takeHeld(key) : undefined;
+          yield* decide(before ? joined(before.batch, newest) : newest, before);
+        });
+
+      const flush = (key: string): Effect.Effect<void> =>
+        Effect.uninterruptible(
+          Effect.suspend(() => {
+            const batch = batches.get(key);
+            if (!batch) return Effect.void;
+            if (batch.events[0]!.place_kind === "call") return inTurn(key, inCall(key));
+            batches.delete(key);
+            return inTurn(key, decide(batch));
           }),
         );
 
@@ -556,9 +705,8 @@ export class Waker extends Context.Service<
             batch.events.push(event);
             batch.ids.add(event.id);
             if (Option.isSome(span)) batch.spans.push(span.value);
-            if (event.place_kind === "call") return yield* flush(key);
-            if (atOnce(event) && channels.running(event.channel)) {
-              yield* FiberMap.remove(timers, key);
+            if ((event.place_kind === "call" || atOnce(event)) && channels.running(event.channel)) {
+              if (event.place_kind !== "call") yield* FiberMap.remove(timers, key);
               return yield* flush(key);
             }
             const wait = debounceWait(config.settings(), batch.first, now);
@@ -568,8 +716,10 @@ export class Waker extends Context.Service<
           stopped = true;
           yield* Deferred.succeed(stopping, undefined);
           yield* FiberMap.clear(timers);
+          yield* FiberMap.clear(looks);
           batches.clear();
           askAgain.clear();
+          held.clear();
           yield* attachments.stop;
           yield* FiberSet.awaitEmpty(deciding);
           lastDecision.clear();
@@ -584,6 +734,26 @@ function newestOfEach(events: readonly UndecidedEvent[]): UndecidedEvent[] {
 }
 
 const wanted = ({ related, respond }: JudgeAnswer, { judgeThreshold }: WakerSettings) => related >= judgeThreshold && respond >= judgeThreshold;
+
+const wordsOf = (events: readonly UndecidedEvent[]): Words[] => events.flatMap(({ message, person, at }) => (message ? [{ message, at, ...(person ? { person } : {}) }] : []));
+
+const heardIn = (events: readonly (UndecidedEvent | WakeEvent)[]): Heard[] => events.map(({ message, at }) => ({ at, ...(message ? { message } : {}) }));
+
+const hasWords = (live: LiveCalls, { events }: Batch) => events.some(({ message }) => message !== null && live.spokenAloud(message));
+
+const joined = (before: Batch, next: Batch): Batch => ({
+  events: [...before.events, ...next.events],
+  ids: new Set([...before.ids, ...next.ids]),
+  spans: [...before.spans, ...next.spans],
+  first: before.first,
+});
+
+const LETTER = String.raw`[[\p{L}\p{N}]--[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]]`;
+
+const saysName = (text: string, name: string): boolean => {
+  const [before, after] = [name.at(0)!, name.at(-1)!].map((edge) => new RegExp(LETTER, "v").test(edge));
+  return new RegExp(`${before ? `(?<!${LETTER})` : ""}${name.replace(/[\\^$.*+?()[\]{}|/]/g, String.raw`\$&`)}${after ? `(?!${LETTER})` : ""}`, "iv").test(text);
+};
 
 const MESSAGE_KINDS = new Set(["message", "edit", "update"]);
 

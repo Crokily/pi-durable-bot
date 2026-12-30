@@ -64,7 +64,7 @@ it.skipIf(!path)("the browser fills the link's end and its minutes into the page
     pt: [/^O link expira às \d{2}:\d{2} · 15 minutos depois de começar$/, /^O link expira às \d{2}:\d{2} · só este dispositivo pode usá-lo$/],
   };
   for (const lang of ["en", "zh", "pt"] as const) {
-    const { chrome, url, size } = await serveDesktop(true, undefined, lang);
+    const { chrome, url, size } = await serveDesktop(false, undefined, lang);
     const page = await chrome.openUrl(url);
     const text = (id: string) => page.eval<string>(`document.getElementById('${id}').textContent`);
     await vi.waitFor(async () => expect(await text("start-meta")).toMatch(lines[lang][0]));

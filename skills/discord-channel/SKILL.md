@@ -60,7 +60,7 @@ When someone uses a command or a button of yours, you get an `interaction` event
 
 ## Buttons, forms, tables and clicks
 
-`send` posts text. For buttons and menus, post the message yourself with `call`: method `POST /channels/<channel ID>/messages` ([reference](https://docs.discord.com/developers/resources/message)) with `components` ([reference](https://docs.discord.com/developers/components/reference)). To reply to a message, add `"message_reference": {"message_id": "<message ID>"}`.
+`send` posts text, and its `choices`, a few short answers to a question, as single-use buttons under it (below). For other buttons and menus, post the message yourself with `call`: method `POST /channels/<channel ID>/messages` ([reference](https://docs.discord.com/developers/resources/message)) with `components` ([reference](https://docs.discord.com/developers/components/reference)). To reply to a message, add `"message_reference": {"message_id": "<message ID>"}`.
 
 ```json
 {

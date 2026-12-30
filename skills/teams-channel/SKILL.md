@@ -83,7 +83,7 @@ In a channel, a reply in a thread is `/v3/conversations/<channel ID>;messageid=<
 
 ## Buttons, forms, tables and clicks
 
-`send` posts text. For buttons and inputs, post an Adaptive Card with `call` (https://adaptivecards.io/explorer/, version 1.5):
+`send` posts text, and its `choices`, a few short answers to a question, as single-use buttons on a card under it (below). For other buttons and inputs, post an Adaptive Card with `call` (https://adaptivecards.io/explorer/, version 1.5):
 
 ```json
 {

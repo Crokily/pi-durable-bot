@@ -81,7 +81,7 @@ export interface JudgeInput {
   readonly now: string;
   readonly place: { readonly name: string; readonly kind: string; readonly description?: string };
   readonly placeView: readonly JudgeItem[];
-  readonly threadPane?: { readonly firstMessage: JudgeMessage | JudgeThread; readonly replies: readonly JudgeItem[] };
+  readonly threadPane?: { readonly firstMessage: JudgeMessage | JudgeThread; readonly earlierRepliesNotShown?: number; readonly replies: readonly JudgeItem[] };
   readonly events: readonly JudgeEvent[];
   readonly images?: readonly JudgeImageFile[];
 }

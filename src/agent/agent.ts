@@ -2,10 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withTelemetry } from "@earendil-works/chord/context";
-import type { AssistantMessage, ImageContent, Message, Models, TextContent, Usage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type ImageContent, isRetryableAssistantError, type Message, type Models, type TextContent, type Usage } from "@earendil-works/pi-ai";
 import { calculateCost } from "@earendil-works/pi-ai/models";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
+  AgentDoc,
+  AssistantEntry,
   configure,
   type Conversation,
   ConversationBusy,
@@ -39,7 +41,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
-import { type SqliteDatabase, SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { type SqliteDatabase, SqliteStorage, type SqliteValue } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type BashExecution, createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { bool, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
@@ -72,11 +74,14 @@ import {
   type Tidied,
   WaitInterrupted,
 } from "./children.ts";
+import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfApp } from "./app-calls.ts";
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
+import { carriesOn, endedBy } from "../core/outage.ts";
+import { SQLITE, sqliteErrorIn } from "../core/sql.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
+import { Availability, FIRST_GAP_MS, type Failing, type HoldInfo, MAX_GAP_MS, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, withAgeNote } from "./memory.ts";
@@ -125,6 +130,8 @@ const TOLD = ["release", "ran", "list", "tidy"] as const;
 
 export type Told = { [Fact in (typeof TOLD)[number]]?: string };
 
+const WAKE_ENTRY = "bot.wake";
+
 const ToldDoc = defineDoc<{ [Fact in keyof Told]?: { value: string; by: string } }>({
   checkpointWhen: () => false,
   kind: "bot.told",
@@ -148,14 +155,34 @@ export interface Compaction {
   backgroundTokens?: number;
 }
 
-export type Database = SqliteDatabase;
+export interface Database extends SqliteDatabase {
+  readonly storageError: Error | undefined;
+}
 
-export async function openDatabase(path: string): Promise<Database> {
-  const database = await openNodeSqliteDatabase(path);
+export async function openDatabase(path: string, options: { busyTimeoutMs?: number } = {}): Promise<Database> {
+  const database = await openNodeSqliteDatabase(path, options);
   // pi's setting, NORMAL, can lose the newest commits when the power goes: https://www.sqlite.org/pragma.html#pragma_synchronous
   // On macOS, fsync leaves them in the drive's cache: https://www.sqlite.org/pragma.html#pragma_fullfsync
   await database.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON");
-  return database;
+  let storageError: Error | undefined;
+  const watched = <T>(work: Promise<T>): Promise<T> =>
+    work.catch((error: unknown) => {
+      storageError ??= sqliteErrorIn(error, [SQLITE.IOERR, SQLITE.FULL]);
+      throw error;
+    });
+  return {
+    get storageError() {
+      return storageError;
+    },
+    exec: (sql) => watched(database.exec(sql)),
+    run: (sql, ...params) => watched(database.run(sql, ...params)),
+    runCounted: (sql, ...params) => watched(database.runCounted(sql, ...params)),
+    // Node's get() does not look at how the statement ends, which is where a write is committed: https://github.com/nodejs/node/blob/v24.22.1/src/node_sqlite.cc#L3276
+    get: async <T extends object>(sql: string, ...params: SqliteValue[]) => (await watched(database.all<T>(sql, ...params)))[0],
+    all: (sql, ...params) => watched(database.all(sql, ...params)),
+    transaction: (callback) => watched(database.transaction(callback)),
+    close: () => database.close(),
+  };
 }
 
 const callPictures = (from: CallPictures) =>
@@ -167,16 +194,36 @@ const callPictures = (from: CallPictures) =>
     },
   });
 
+export type StandIn = {
+  model: string;
+  own: string;
+  why: string;
+  since: number;
+  limits: { [model: string]: Pick<HoldInfo, "since" | "until" | "checksEnd"> };
+};
+
+const StandInDoc = defineDoc<{ now?: StandIn }>({
+  checkpointWhen: () => false,
+  kind: "bot.stand-in",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+});
+
 export interface AgentOptions {
   callPictures?: CallPictures;
   database: Database;
   secrets?: KnownSecrets;
   models: Models;
   availability?: Availability;
-  modelBack?: (failing: Failing, now: number) => Promise<{ text: string; dropped: () => void } | undefined>;
+  modelBack?: (failing: Failing, now: number, switched: boolean) => Promise<{ text: string; dropped: () => void } | undefined>;
   cacheWarming?: () => CacheWarmingMode;
   model: string;
   thinking: Thinking;
+  ownModel?: () => string;
+  standIn?: (kept: StandIn) => { model: string; thinking: Thinking } | undefined;
   compaction: () => Compaction;
   workspace: string;
   shellEnv: NodeJS.ProcessEnv;
@@ -270,8 +317,10 @@ export class Agent {
   #retentions!: CacheRetentions;
   #childExtensions: { add: readonly Extension[]; remove: readonly Extension[] } = { add: [], remove: [] };
   #startChild?: ChildrenTools["start"];
+  #appCalls!: AppCalls;
   #childModel?: (model: string) => Promise<{ model: ModelRef } | { refused: string }>;
   #closing = false;
+  #failure: Error | undefined;
   #unfinishedStops: Stop[] = [];
   #background!: BackgroundCommands;
   #disposeInbox?: () => void;
@@ -450,13 +499,13 @@ export class Agent {
         execute: async (args, api, call) => {
           const screen = options.screen.current();
           if (screen.key === undefined) return { output: text(NO_SCREEN), isError: true };
-          const taken = leases().take(screen.key, {
-            bot: options.screen.bot,
-            name: options.screen.name(),
-            agent: describeAgent(String(api.conversationId)),
-            conversation: String(api.conversationId),
-          });
-          if (!taken.ok) return { output: text(renderBusy(screen, taken.lease, leases().idleMs, options.screen.bot)), isError: true };
+          const app = await calledByApp(api, call);
+          const conversation = app ? `app-call:${api.taskId}` : String(api.conversationId);
+          const taken = leases().take(screen.key, { bot: options.screen.bot, name: options.screen.name(), agent: app ? AN_APP : describeAgent(conversation), conversation });
+          if (!taken.ok) {
+            const busy = renderBusy(screen, taken.lease, leases().idleMs, options.screen.bot);
+            return { output: text(busy), isError: true, ...(app ? notMade(busy) : {}) };
+          }
           try {
             const note = await options.screen.before?.(() => !call.abortSignal?.aborted && taken.held()).catch((error: unknown) => `Pots could not prepare the screen: ${error instanceof Error ? error.message : String(error)}`);
             if (options.screen.before && !taken.held()) {
@@ -467,6 +516,7 @@ export class Agent {
             return await createBashTool({ prepare: environment({ ...screen.env, ...(await childEnv(api.conversationId, () => api.snapshot(Children, ROOT_CONVERSATION_ID, call))) }) }).execute(args, api, call);
           } finally {
             taken.done();
+            if (app) self().#releaseScreen(conversation);
           }
         },
       }),
@@ -564,11 +614,14 @@ export class Agent {
           ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
           native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
         });
-        const { failing, cut } = await readTries((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext), pricedIn(models));
-        availability.request(signal, failing, cut);
-        if (!failing || !signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const pages = (cursor: unknown) => api.entries({}, 20, cursor as Cursor | undefined, hookContext);
+        const tries = await readTries(pages, pricedIn(models));
+        availability.request(signal, tries.failing, tries.cut);
+        if (!signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const { failing } = await readTries(pages, pricedIn(models), undefined, false);
+        if (!failing) return undefined;
         const now = Date.now();
-        const back = await options.modelBack(failing, now).catch((error: unknown) => {
+        const back = await options.modelBack(failing, now, failing.since !== tries.failing?.since).catch((error: unknown) => {
           options.log("could not write the note about the model's failures", { error: String(error) });
           return undefined;
         });
@@ -667,7 +720,7 @@ export class Agent {
       withdraw: async (submission, conversation = ROOT_CONVERSATION_ID) => {
         await self().#harness.abortSubmission(Number(submission) as SubmissionId, context, conversation);
       },
-      stop: (id) => self().stopChild(id),
+      stop: (id, byApp) => self().stopChild(id, undefined, byApp),
       activity: (conversation) => self().#activity(conversation),
       interrupt: (child) => self().interruptChild(child),
       settled: (conversation) => self().#releaseScreen(conversation),
@@ -684,12 +737,14 @@ export class Agent {
       afterFailed: (reporter) => agent?.crashTests.afterChildFailure?.(reporter),
     });
     const tasks = childrenTools.extension;
+    const appCalls = new AppCalls();
     const childExtensions = { add: [child], remove: [bot] };
     const registry = createRegistry();
     registry.install(fitImages);
     registry.install(coding);
     registry.install(bot);
     registry.install(tasks);
+    registry.install(defineExtension({ name: "app-calls", tasks: [appCalls.task] }));
     registry.install(child);
     registry.install(codemode);
     let servers = mcp();
@@ -724,7 +779,7 @@ export class Agent {
           get compaction() {
             const main = agent ? agent.#model : modelRef(options.model);
             const set = options.compaction();
-            const policy = compactionFor(models, main, set);
+            const policy = compactionFor(models, main, set, modelRef(options.ownModel?.() ?? options.model));
             const others = new Set(children.flatMap((child) => (child.model !== undefined && child.model !== `${main.provider}/${main.modelId}` ? [child.model] : [])));
             if (others.size === 0) return policy;
             return { ...policy, modelOverrides: Object.fromEntries([...others].map((model) => [model, compactionFor(models, modelRef(model), set)])) };
@@ -732,25 +787,32 @@ export class Agent {
         },
         env: () => (options.scopes ? options.scopes.env({ cwd: options.workspace, shellEnv: options.shellEnv }) : new NodeExecutionEnv({ cwd: options.workspace, shellEnv: options.shellEnv })),
         ...(options.telemetry ? { telemetry: options.telemetry } : {}),
-        onReport: (report) => options.log("pi report", { type: report.kind, error: String(report.error) }),
+        onReport: (report) => {
+          options.log("pi report", { type: report.kind, error: String(report.error) });
+          if (report.kind === "storage_failed" && agent) agent.#failure = report.error instanceof Error ? report.error : new Error(String(report.error));
+        },
       },
       context,
     );
-    const model = modelRef(options.model);
-    const root = await harness.root(context, { agent: { model, thinkingLevel: options.thinking } });
-    await root.configure({ model, thinkingLevel: options.thinking, cwd: options.workspace }, context);
+    const root = await harness.root(context, { agent: { model: modelRef(options.model), thinkingLevel: options.thinking } });
+    const before = (await harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context))?.model;
+    const kept = (await harness.snapshot(StandInDoc, ROOT_CONVERSATION_ID, context))?.now;
+    const standIn = kept && options.standIn?.(kept);
+    await root.configure({ cwd: options.workspace }, context);
     agent = new Agent(options, harness, root, outputs);
+    if (before) agent.#model = before;
     agent.#background = background;
     agent.#warming = warming;
     agent.#retentions = retentions;
     agent.#childExtensions = childExtensions;
     agent.#startChild = childrenTools.start;
+    agent.#appCalls = appCalls;
     agent.#childModel = (model) => routineChildModel(models, model);
     await agent.#watchRun();
     await agent.#watchInbox();
     await agent.#watchChildren((list) => (children = list));
     await agent.#holdUnfinishedStops();
-    await agent.#configureChildren();
+    await agent.configure(standIn?.model ?? options.model, standIn?.thinking ?? options.thinking, standIn && kept);
     return agent;
   }
 
@@ -871,6 +933,10 @@ export class Agent {
     }
   }
 
+  get failure(): Error | undefined {
+    return this.#failure;
+  }
+
   backgroundCommands(): RunningCommand[] {
     return this.#background.running();
   }
@@ -950,6 +1016,19 @@ export class Agent {
     }
   }
 
+  async tools(): Promise<AppTool[]> {
+    this.#options.mcp?.reload();
+    await this.#options.mcp?.ready("api()", undefined);
+    const { callable } = await this.#root.agent(context);
+    return callable.map(appTool);
+  }
+
+  async callTool(request: string, name: string, args: JsonObject): Promise<JsonValue> {
+    this.#options.mcp?.reload();
+    await this.#options.mcp?.ready(name, undefined);
+    return this.#appCalls.call(this.#harness, request, name, args, context);
+  }
+
   async interruptChild(child: ChildInfo): Promise<string> {
     const before = await this.#activity(Number(child.conversationId) as ConversationId);
     if (before === undefined) return `Could not read what ${child.id} does now, so nothing was interrupted.`;
@@ -1000,11 +1079,12 @@ export class Agent {
     }, context);
   }
 
-  async stopChild(id: string, by?: string): Promise<string> {
+  async stopChild(id: string, by?: string, byApp = false): Promise<string> {
     const found = await this.#root.commit(async (tx) => {
       const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
       const record = Object.hasOwn(state.children, id) ? state.children[id] : undefined;
       if (!record || (by !== undefined && record.parent !== by)) return undefined;
+      if (byApp && record.stoppedAt === undefined) record.stoppedByApp = true;
       const records = [record, ...descendants(state, id).map((below) => state.children[below]!)].filter((each) => !each.stopFinished);
       for (const each of records) {
         for (const reporter of stopOf(state, each).live) {
@@ -1042,7 +1122,9 @@ export class Agent {
     this.#releaseScreen(String(stop.conversationId));
     await this.#root.commit(async (tx) => {
       const record = (await tx.doc(Children, ROOT_CONVERSATION_ID)).children[stop.id];
-      if (record) record.stopFinished = true;
+      if (!record) return;
+      if (record.stoppedByApp) await this.#root.admit(tx, toldOfApp(`app-stop:${stop.id}`, `stopped your child ${stop.id} "${record.title}"]`, Date.now()));
+      record.stopFinished = true;
     }, context);
   }
 
@@ -1129,7 +1211,7 @@ export class Agent {
     id: string;
     text: string;
     steer: boolean;
-    data?: JsonValue;
+    data?: JsonObject;
     caller?: TelemetrySpan | undefined;
     command?: string;
     tell?: (told: Told) => string | undefined;
@@ -1144,7 +1226,7 @@ export class Agent {
       content: input.text,
       requestId: input.id,
       whenBusy: input.steer ? ("steer" as const) : ("followUp" as const),
-      entry: { kind: "bot.wake", ...(input.data === undefined ? {} : { data: input.data }) },
+      entry: { kind: WAKE_ENTRY, data: { ...input.data, wake: input.id } },
     };
     const caller = input.caller ? withTelemetry(input.caller, context) : context;
     const { command, tell } = input;
@@ -1225,6 +1307,22 @@ export class Agent {
   async owesAnswer(): Promise<boolean> {
     const last = (await this.#root.context(context)).messages.at(-1);
     return last !== undefined && last.role !== "assistant";
+  }
+
+  async openWakes(): Promise<string[]> {
+    const wakes: string[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.#root.entries({}, 20, cursor, context);
+      for (const entry of page.items) {
+        const wake = entry.kind === WAKE_ENTRY ? (entry.data as { wake?: unknown } | undefined)?.wake : undefined;
+        if (typeof wake === "string") wakes.unshift(wake);
+        const message = AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
+        if (message?.role === "assistant" && closesWakes(message)) return wakes;
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return wakes;
   }
 
   async waitingInputs(): Promise<string[]> {
@@ -1326,17 +1424,33 @@ export class Agent {
     };
   }
 
-  async configure(model: string, thinking: Thinking): Promise<void> {
+  async configure(model: string, thinking: Thinking, standIn?: StandIn): Promise<void> {
     await requireChatModel(this.#models, model);
+    const from = `${this.#model.provider}/${this.#model.modelId}`;
     this.#model = modelRef(model);
     this.#thinking = thinking;
     this.#warming?.cancel();
-    await this.#root.configure({ model: this.#model, thinkingLevel: thinking }, context);
+    await this.#root.commit(async (tx) => {
+      await configure(tx, ROOT_CONVERSATION_ID, { model: this.#model, thinkingLevel: thinking });
+      const kept = await tx.doc(StandInDoc, ROOT_CONVERSATION_ID);
+      if (standIn) kept.now = structuredClone(standIn);
+      else delete kept.now;
+      if (from !== model) await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_SWITCH_ENTRY, data: { from, to: model, ...(standIn ? { why: standIn.why } : {}) } });
+    }, context);
     await this.#configureChildren();
   }
 
   async contextStatus(): Promise<ContextStatus> {
-    const window = this.#models.getModel(this.#model.provider, this.#model.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+    const own = modelRef(this.#options.ownModel?.() ?? this.#options.model);
+    return { used: await this.contextUsed(), ...limitsOf(this.#models, this.#model, compactionFor(this.#models, this.#model, this.#options.compaction(), own)) };
+  }
+
+  compactAt(model: string): number {
+    const ref = modelRef(model);
+    return limitsOf(this.#models, ref, compactionFor(this.#models, ref, this.#options.compaction())).compactAt;
+  }
+
+  async contextUsed(): Promise<number> {
     const messages: readonly Message[] = (await this.#root.context(context)).messages;
     let index = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -1348,13 +1462,11 @@ export class Agent {
     }
     let used = index >= 0 ? calculateContextTokens((messages[index] as Extract<Message, { role: "assistant" }>).usage) : 0;
     for (const message of messages.slice(index + 1)) used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens(message);
-    if (index < 0) {
+    if (index < 0 && !messages.some((message) => message.role === "system")) {
       const parts = await Promise.all(this.#options.sections.map(async (part) => (await part.render()) ?? ""));
       used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens({ role: "user", content: parts.join("\n\n"), timestamp: 0 });
     }
-    const policy = compactionFor(this.#models, this.#model, this.#options.compaction());
-    const compactAt = window - policy.reserveTokens - (policy.backgroundTokens > 0 ? policy.backgroundTokens : 0);
-    return { used, window, compactAt };
+    return used;
   }
 }
 
@@ -1369,18 +1481,31 @@ function stopOf(state: Readonly<ChildrenState>, record: Readonly<ChildRecord>): 
 
 const requestSignal = (api: object) => (api as { signal?: AbortSignal }).signal;
 
+function closesWakes(message: AssistantMessage): boolean {
+  if (message.stopReason === "stop" || message.stopReason === "length") return true;
+  return message.stopReason === "error" && !isRetryableAssistantError(message) && !carriesOn(endedBy(message.errorMessage ?? ""));
+}
+
 function pricedIn(models: Models): (message: AssistantMessage) => boolean {
   return (message) => priced(models.getModel(message.provider, message.model));
 }
 
-function compactionFor(models: Models, ref: ModelRef, set: Compaction): Required<Compaction> {
-  const window = models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+const windowOf = (models: Models, ref: ModelRef) => models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+
+function compactionFor(models: Models, ref: ModelRef, set: Compaction, own = ref): Required<Compaction> {
+  const larger = windowOf(models, ref) - windowOf(models, own);
+  const window = larger > 0 ? windowOf(models, own) : windowOf(models, ref);
   const fit = (tokens: number) => Math.min(tokens, Math.floor(window * MAX_WINDOW_SHARE));
   return {
-    reserveTokens: set.reserveTokens ?? fit(RESERVE_TOKENS),
+    reserveTokens: (set.reserveTokens ?? fit(RESERVE_TOKENS)) + Math.max(0, larger),
     keepRecentTokens: set.keepRecentTokens ?? fit(DEFAULT_COMPACTION_POLICY.keepRecentTokens),
     backgroundTokens: set.backgroundTokens ?? fit(DEFAULT_COMPACTION_POLICY.backgroundTokens),
   };
+}
+
+function limitsOf(models: Models, ref: ModelRef, policy: Required<Compaction>): { window: number; compactAt: number } {
+  const window = windowOf(models, ref);
+  return { window, compactAt: window - policy.reserveTokens - Math.max(0, policy.backgroundTokens) };
 }
 
 async function requireChatModel(models: Models, model: string, signal?: AbortSignal): Promise<void> {

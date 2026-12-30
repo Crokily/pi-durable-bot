@@ -39,7 +39,7 @@
 
 ## 你已经在用的聊天软件
 
-就在你 chat 里，不需要装新的 app，0 上手成本。Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams 和 WhatsApp 是预览版；下一个是 QQ。它还有一个自己的邮箱地址，也能参加 Google Meet 会议。[各软件能做什么](#channels)。
+就在你 chat 里，不需要装新的 app，0 上手成本。Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams、WhatsApp 和 iMessage 是预览版；下一个是 QQ。它还有一个自己的邮箱地址，也能参加 Google Meet 会议。[各软件能做什么](#channels)。
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="告诉它用哪个软件，它自己去那里装好：Slack、Discord、Telegram、飞书/Lark、微信、Teams（预览）和 WhatsApp（预览）。一个 bot 可以同时在几个软件里，所有软件共用一份记忆。"></p>
 
@@ -89,15 +89,15 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | **源代码** | 开源，MIT | 闭源 | 闭源 | 闭源 | 闭源 | 闭源 |
 | **在哪运行** | 你的服务器、你的虚拟机、你办公室里的电脑 | SpaceXSI 的云；你允许时也用你的电脑 | OpenAI 的云；可选用你的电脑 | Anthropic 的云；Mac app 能用你允许的 app | Anthropic 的云；可选自托管 runner，服务本身仍在云上 | Meta 的云；Mac app 能用你允许的内容 |
 | **模型** | 任意：订阅登录、40 多家服务商，或本地模型 | SpaceXSI 按任务选，不能自己选 | OpenAI 的 | Claude | Claude | Meta 的 |
-| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams、WhatsApp 和 Google Meet 会议（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、邮件；短信测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
+| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams、WhatsApp、iMessage 和 Google Meet 会议（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X、iMessage、Slack；团队 bot 还有 Teams；部分套餐有会议 | ChatGPT、Slack、邮件；短信测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
 | **你的数据** | 留在你的机器上，在每个 bot 的文件夹里 | 发给 SpaceXSI | 发给 OpenAI | 发给 Anthropic | 发给 Anthropic | 发给 Meta |
 | **定制** | 想做什么都行。改代码、加工具、接你自己的系统 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 |
 
-<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对，之后可能有变化。你的数据：agent 和 judge 都用本地模型时，什么都不会离开你的机器；用云端模型时，请求会发给你选的服务商。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
+<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对（Grok Bot：12 月 28 日），之后可能有变化。你的数据：agent 和 judge 都用本地模型时，什么都不会离开你的机器；用云端模型时，请求会发给你选的服务商。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
 
 **任何模型。** 用你已经在付的订阅登录一次，或者用 [pi](https://github.com/earendil-works/pi) 支持的 40 多家服务商里任意一家的 API key，或者指向任何 OpenAI 兼容的接口（vLLM、SGLang、代理），或者用 Ollama、LM Studio、llama.cpp 跑本地模型。bot 用的是 pi 自己的模型层，pi 能用的模型，bot 都能用。agent 和 judge 都用本地模型的话，什么都不会离开你的机器。你不会被绑在一家模型厂商上。
 
-**任何渠道。** 核心只认五个简单的词：channel、place、thread、message、person。平台的细节都留在各平台自己的 adapter 里。Slack、Discord、Telegram、飞书和 Lark、个人微信和邮件现在都能用，Microsoft Teams 和 WhatsApp 是预览版；加一个新平台，就是多写一个 adapter，不用重写。一个 bot 可以在很多渠道里，在哪都是同一个它。[各软件能做什么](docs/channels.md)（英文）。
+**任何渠道。** 核心只认五个简单的词：channel、place、thread、message、person。平台的细节都留在各平台自己的 adapter 里。Slack、Discord、Telegram、飞书和 Lark、个人微信和邮件现在都能用，Microsoft Teams、WhatsApp 和 iMessage 是预览版；加一个新平台，就是多写一个 adapter，不用重写。一个 bot 可以在很多渠道里，在哪都是同一个它。[各软件能做什么](docs/channels.md)（英文）。
 
 **你的业务。** 给它你自己的工具、数据和工作流程。一台机器上可以跑好几个 bot，每个都有自己的名字、人设、职责和记忆。bot 甚至能改自己的定义，或者新建一个 bot。
 
@@ -186,7 +186,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 ### 模型没回应的时候
 
-断网了，服务商慢或出故障，或者额度用完了。这次运行只短时间重试：大约 8.5 分钟内试 9 次；额度用完就马上停。停下后，Pots 告诉在等的人为什么停了、什么时候自己接着干、想更快可以做什么，然后用一个极小的请求检查模型：服务商给了恢复时间就到点检查，没给就每 5 分钟一次，最多 6 小时。模型一回应，bot 就从停下的地方接着干。这期间来的消息不会丢。停下的子 agent 标成失败、让出名额，由 bot 决定要不要让它接着做。
+断网了，服务商慢或出故障，或者额度用完了。这次运行只短时间重试：大约 8.5 分钟内试 9 次；额度用完就马上停。停下后，Pots 告诉在等的人为什么停了、什么时候自己接着干、想更快可以做什么，然后用一个极小的请求检查模型：服务商给了恢复时间就到点检查，没给就每 5 分钟一次，最多 6 小时。模型一回应，bot 就从停下的地方接着干。这期间来的消息不会丢。在 `bot.json` 的 `"fallback"` 里写上别的模型，额度用完时 bot 就换下一个接着干，不停下来，之后再换回去。停下的子 agent 标成失败、让出名额，由 bot 决定要不要让它接着做。
 
 详见 [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer.md)（英文）：运行什么时候停下、停下后为什么还要检查模型、这个检查有多小、大家会看到什么，以及 Pots 替 bot 发的那几句话，也可以换成它的用户的语言。
 
@@ -196,7 +196,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 一个 bot 可以同时在几个聊天软件里，共用一份记忆。告诉它加入哪个软件，它会自己去那里装好，只在它做不了的事情上找你。
 
-**团队用，最适合 Slack、Discord，以及飞书和 Lark。** 在这些软件里，bot 能读到群里的每条消息，团队里谁都能跟它说话，bot 之间也能互相听到，所以几个 bot 可以在一个群里一起干活。Telegram 也能用在群里，但它的 bot 之间要打开 Telegram 的 Bot-to-Bot Communication Mode 才能互相听到。个人微信是一个人对一个 bot。WhatsApp 是一个商家号码，每个人各自跟它聊。
+**团队用，最适合 Slack、Discord，以及飞书和 Lark。** 在这些软件里，bot 能读到群里的每条消息，团队里谁都能跟它说话，bot 之间也能互相听到，所以几个 bot 可以在一个群里一起干活。Telegram 也能用在群里，但它的 bot 之间要打开 Telegram 的 Bot-to-Bot Communication Mode 才能互相听到。个人微信是一个人对一个 bot。WhatsApp 是一个商家号码，每个人各自跟它聊。iMessage 要经过一家叫 Photon 的公司，你指定的人各自跟它私聊；如果 bot 就在一台 Mac 上，也可以直接用那台 Mac 的“信息”，还能进群。
 
 **邮件。** bot 有自己的邮箱地址，就像新来的同事：可以用 AgentMail 免费的，也可以用你自己域名的。把邮件转给它去办，或者跟别人约时间时抄送它，它会回复所有人。只有你允许的人发来的信，才会叫醒它。
 
@@ -229,7 +229,7 @@ irm https://pots.sh/install.ps1 | iex
 
 有问题、卡住了？来 [Discord](https://discord.gg/xuEDHaRts3) 问，里面也有一个 Pots bot 在答。
 
-已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)）。
+已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)；如果你的用户文件夹名不全是英文字母，比如 `张三`，请先把 Node.js 更新到同一大版本的最新版）。
 
 `pots init` 先把网关（gateway）作为后台服务启动（之后会自己启动：在 macOS 和 Windows 上是登录电脑时，在 Linux 上是开机时；如果 Linux 不让 Pots 打开这一项，你退出登录后 Pots 就会停，`pots init` 会给出让它一直运行的那条命令），再在浏览器里打开设置页。在没有桌面的电脑上，比如通过 SSH 连的服务器，它会问你在哪里设置：给手机或别的设备的链接（走这台电脑的公网地址或 Quick Tunnel，带二维码）、局域网里的链接（电脑在局域网里有私有地址时），或者就在这个终端里。`pots init --link` 直接给出链接；`pots init --terminal` 在终端里设置。设置页先请你确认 bot 可以完全控制这台电脑，然后问两件事，用你选的语言（中文、英文或巴西葡萄牙语）：
 
@@ -281,15 +281,13 @@ bot 通过 pi 自带的 MCP 支持使用 [MCP](https://modelcontextprotocol.io) 
 
 详见 [docs/computer.md](docs/computer.md#mcp-servers)（英文）：`pots mcp` 命令和登录。
 
-<a id="community-projects"></a>
+<a id="plugins"></a>
 
-## 大家用 Pots 做的东西
+## 插件
 
-这些是别人做的，不属于 Pots。它们能读到 bot 的聊天、用到你的 SSH 密钥，请只运行你信得过的。
+[pots.sh/plugins](https://pots.sh/plugins) 上有大家给 Pots 做的 app、技能和工具，代码都在作者自己的仓库里。在那里复制一个插件的那段话，发给你的 bot。它会先看代码，觉得有风险就先问你，然后装好。插件放上去之前我们没有检查，请只装你信得过的。
 
-- [Herbotz](https://github.com/hertz-hwang/herbotz)，作者 hertz-hwang：原生 Mac app，管理这台 Mac 和 SSH 服务器上的 bot。可以跟 bot 聊天，看它们在其他聊天软件里的对话，改它们的设置和记忆。
-
-你也给 Pots 做了东西？来[我们的 Discord](https://discord.gg/xuEDHaRts3) 给大家看看。
+你也给 Pots 做了东西？[把它放上去](docs/plugins.md)。
 
 <a id="how-it-decides-to-act"></a>
 
@@ -330,6 +328,7 @@ flowchart LR
     FS[飞书 / Lark]
     WX[微信]
     WA[WhatsApp]
+    IM[iMessage]
     EM[邮件]
     T[终端]
   end
@@ -351,6 +350,7 @@ flowchart LR
   FS --> I
   WX --> I
   WA --> I
+  IM --> I
   EM --> I
   T --> I
   K --> A
@@ -430,3 +430,7 @@ MIT。[`docs/media`](docs/media) 里的演示视频、音乐、天空图片和 l
 在 Windows 上，bot 第一次需要时，Pots 会从 uvnc.eu 下载 [UltraVNC](https://uvnc.com) 1.8.3.2（GPL-3.0）；Pots 本身不带它。
 
 远程桌面页打包了 [noVNC](https://github.com/novnc/noVNC) 1.7.0，在 [`kit/desktop/novnc.js`](kit/desktop/novnc.js) 里，用 MPL 2.0 许可证，里面还有 MIT 许可的 pako；它们的许可证全文在 [`kit/desktop/novnc/`](kit/desktop/novnc)。`node scripts/vendor-novnc.ts` 会从 noVNC 的发布版生成这个文件。
+
+---
+
+想把你的 logo 放在这里？发邮件到 <colin@pots.sh>。

@@ -10,11 +10,12 @@ import { firstWake, idFor, makerOf } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
 import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.ts";
-import { hasDesktop, openLink, qrCode } from "./page-link.ts";
+import { hasDesktop, onceDownloaded, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
+import { failIfNodeMisreads } from "./misread-folder.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
-import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service } from "./service.ts";
+import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, sayIfOnlyNow, Service, takeProxy } from "./service.ts";
 import { words } from "./words.ts";
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
@@ -56,7 +57,11 @@ export const initCommand = Command.make(
       const user = userInfo().username;
 
       yield* Console.log(w.intro);
+      yield* failIfNodeMisreads;
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
+      yield* takeProxy(interactive && !input.yes && !input.link);
+      const service = yield* Service;
+      if (input.system && !input.noService && service.kind === "systemd --user" && (service.installed() || runningGateway() !== undefined)) yield* Console.log(w.systemIgnored);
       const scripted = input.yes || Option.isSome(input.name) || Option.isSome(input.model) || Option.isSome(input.judge) || Option.isSome(input.about) || input.noChat;
       let serviceProblem: string | undefined;
       if (!input.terminal && !scripted && (interactive || input.link)) {
@@ -137,7 +142,10 @@ const pageGateway = (system: boolean, interactive: boolean) =>
     for (;;) {
       const left = Math.max(0, since + GATEWAY_START_WAIT_MS - Date.now());
       const answer = Option.getOrElse(yield* gatewayCall("GET", "/setup/address").pipe(Effect.timeoutOption(left)), (): GatewayAnswer => ({ ok: false, why: "starting" }));
-      if (answer.ok) return undefined;
+      if (answer.ok) {
+        yield* sayIfOnlyNow(service);
+        return undefined;
+      }
       if (answer.why === "refused") return { reason: answer.error };
       if (answer.why === "old" && !restarted) {
         yield* Console.log(w.oldGateway(VERSION));
@@ -157,7 +165,7 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       if (answer.why === "not-running" && !startedService && waited > GONE_WAIT_MS) return { reason: w.gatewayGone, service: true } as NoPage;
       if (waited >= GATEWAY_START_WAIT_MS) {
         const seconds = GATEWAY_START_WAIT_MS / 1000;
-        return { reason: answer.why === "not-running" ? w.serviceDidNotStart(seconds) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
+        return { reason: answer.why === "not-running" ? (service.whyNothingRuns?.(seconds) ?? w.serviceDidNotStart(seconds)) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
       }
       if (answer.why === "starting") yield* tell;
       yield* Effect.sleep("500 millis");
@@ -185,6 +193,7 @@ interface MadeLink {
   link: string;
   url: string;
   via: string;
+  unconfirmed?: true;
 }
 
 const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
@@ -195,7 +204,7 @@ const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
       const facts = addresses.ok ? (addresses.result as { via?: string; address?: string; lan?: string }) : {};
       if (facts.via === "quick-tunnel") yield* Console.log(w.tunnelSetupNote);
       if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
-      const answer = yield* gatewayCall("POST", "/setup/link", { local: false, language: language() });
+      const answer = yield* onceDownloaded(gatewayCall("POST", "/setup/link", { local: false, language: language() }));
       if (answer.ok) return answer.result as MadeLink;
       const error = answer.why === "refused" ? answer.error : answer.why;
       if (!facts.lan || answer.why !== "refused" || answer.code !== "address" || !interactive) return error;
@@ -225,6 +234,7 @@ const showLink = (made: MadeLink, local: boolean) =>
     yield* Console.log(`\n${w.openOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
     if (made.via === "lan") yield* Console.log(w.lanNote);
+    if (made.unconfirmed) yield* Console.log(w.unconfirmedNote);
   });
 
 const waitForPage = (link: string, stopsAtLogout: boolean) =>
@@ -271,12 +281,13 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
     });
     yield* Console.log(w.created(dir));
     if (bot.noService || (bot.serviceProblem !== undefined && runningGateway() === undefined)) {
-      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter(bot.serviceProblem)}`);
+      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter}`);
       yield* Console.log(`\n${w.noService(name)}`);
       return false;
     }
     const service = yield* Service;
-    if (runningGateway() !== undefined) {
+    const ran = runningGateway() !== undefined;
+    if (ran) {
       yield* Console.log(w.gatewayRuns(name));
     } else if (service.installed()) {
       yield* Console.log(w.startingGateway(service.kind));
@@ -285,7 +296,8 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
       yield* Console.log(w.installingService(service.kind));
       yield* service.install({ system: bot.system });
     }
-    yield* waitForBot(id);
+    yield* waitForBot(id, service);
+    if (!ran) yield* sayIfOnlyNow(service);
     return true;
   });
 

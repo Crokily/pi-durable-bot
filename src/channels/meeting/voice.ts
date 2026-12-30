@@ -86,16 +86,20 @@ function macVoice(env: NodeJS.ProcessEnv): Voice {
 
 const SAPI = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding = [Text.Encoding]::UTF8; $v = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SetOutputToWaveFile($env:POTS_VOICE_FILE); $v.Speak([Console]::In.ReadToEnd()); $v.Dispose()`;
 
-export function voiceOf(command: string | undefined, env: NodeJS.ProcessEnv, platform = process.platform): Voice | undefined {
-  if (command !== undefined)
-    return async (sentence) => {
-      const sound = await run(command, undefined, sentence, env);
-      if (sound.length === 0) throw new Error("it wrote no sound to stdout");
-      return sound;
-    };
+const WAV_DATA_HEADER = 8;
+
+const emptyWhenNoSound = (sound: Buffer): Buffer => (sound.length > sound.indexOf("data") + WAV_DATA_HEADER ? sound : Buffer.alloc(0));
+
+function makerOf(command: string | undefined, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Voice | undefined {
+  if (command !== undefined) return (sentence) => run(command, undefined, sentence, env);
   if (platform === "darwin") return macVoice(env);
   if (platform === "win32") return intoFile((file, sentence) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SAPI], sentence, { ...env, POTS_VOICE_FILE: file }));
   return undefined;
+}
+
+export function voiceOf(command: string | undefined, env: NodeJS.ProcessEnv, platform = process.platform): Voice | undefined {
+  const make = makerOf(command, env, platform);
+  return make && (async (sentence, message) => emptyWhenNoSound(await make(sentence, message)));
 }
 
 export async function transcribed(command: string, wav: Buffer, env: NodeJS.ProcessEnv): Promise<string> {
@@ -106,6 +110,29 @@ const SHORTEST = 12;
 const CLAUSE = 24;
 
 const width = (text: string): number => [...text].reduce((sum, char) => sum + (/[\u2e80-\uffef]/.test(char) ? 2 : 1), 0);
+
+const SCRIPTS = [
+  "[\\p{sc=Hiragana}\\p{sc=Katakana}ー]",
+  ..."Latin Han Hangul Cyrillic Greek Arabic Hebrew Devanagari Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Thai Lao Khmer Myanmar Georgian Armenian Ethiopic".split(" ").map((name) => `\\p{sc=${name}}`),
+];
+const ANY_OTHER_SCRIPT = `[\\p{L}--[${SCRIPTS.join("")}]]`;
+
+export function wordsByScript(text: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const letter of [...SCRIPTS, ANY_OTHER_SCRIPT]) {
+    const words = text.match(new RegExp(`${letter}[${letter}\\p{M}'’]*`, "gv"));
+    if (words) found.set(letter, words.join(" "));
+  }
+  return found;
+}
+
+const LONGER_THAN_A_NOISE = 40;
+
+export function longEnough(words: string): string {
+  let out = "";
+  for (const char of `${words} `.repeat(LONGER_THAN_A_NOISE)) if (width(out) < LONGER_THAN_A_NOISE) out += char;
+  return out;
+}
 
 function add(out: string[], text: string): void {
   const part = text.replace(/\s+/g, " ").trim();

@@ -45,6 +45,17 @@ export interface PlatformRecord {
   readonly files?: readonly { name?: string; type?: string; url?: string }[];
 }
 
+/**
+ * This process's environment with these variables in place of its own. On Windows a name is the same in any letters: vitest
+ * writes those of process.env in capitals (https://github.com/vitest-dev/vitest/blob/v5.1.2/packages/vitest/src/node/pool.ts#L127),
+ * and of two spellings a new process gets only the first (https://nodejs.org/api/child_process.html#child_processspawncommand-args-options).
+ */
+export function environmentWith(more: Record<string, string | undefined>, own: NodeJS.ProcessEnv = process.env, platform = process.platform): Record<string, string | undefined> {
+  const name = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
+  const taken = new Set(Object.keys(more).map(name));
+  return Object.fromEntries([...Object.entries(own).filter(([key]) => !taken.has(name(key))), ...Object.entries(more).filter(([, value]) => value !== undefined)]);
+}
+
 export class TestGateway {
   readonly home: string;
   readonly botDir: string;
@@ -146,10 +157,8 @@ export default (pi) => pi.registerProvider({
   async start(args: readonly string[] = ["start"], options: { until?: string } = {}): Promise<void> {
     if (this.#process) throw new Error("already running");
     const from = this.output.length;
-    const env: Record<string, string | undefined> = { ...process.env, POTS_HOME: this.home, PI_CODING_AGENT_DIR: join(this.home, "pi"), NO_COLOR: "1", POTS_TEST_CRASH_FILES: "1", ...this.#env };
-    for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
     const child = spawn(process.execPath, [POTS, ...args], {
-      env,
+      env: environmentWith({ POTS_HOME: this.home, PI_CODING_AGENT_DIR: join(this.home, "pi"), NO_COLOR: "1", POTS_TEST_CRASH_FILES: "1", ...this.#env }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     this.#process = child;
@@ -240,7 +249,7 @@ export default (pi) => pi.registerProvider({
   run(args: readonly string[], options: { input?: string; env?: Record<string, string>; cwd?: string } = {}): Promise<{ status: number | null; stdout: string; stderr: string }> {
     const signal = waiting.getStore();
     const child = spawn(process.execPath, [POTS, ...args], {
-      env: { ...process.env, POTS_HOME: this.home, NO_COLOR: "1", ...options.env },
+      env: environmentWith({ POTS_HOME: this.home, NO_COLOR: "1", ...options.env }),
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(signal ? { signal } : {}),
     });

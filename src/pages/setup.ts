@@ -5,6 +5,7 @@ import { ADD_AGY, addLocalModel, aiChoices, type AIChoices, LOCAL_SERVERS, local
 import { modelRef } from "../agent/models.ts";
 import { createBot, firstWake, idFor, listBots } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
+import { noConnection } from "../core/proxy.ts";
 import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
@@ -353,7 +354,7 @@ export class SetupLinks {
     await this.#sql.run("UPDATE setup_links SET model_ok = ?, model_reason = ? WHERE id = ? AND model = ?", reason ? 0 : 1, reason ?? null, row.id, ref);
     this.#bump(row.id);
     this.#options.print(reason ? "setup page: the model did not answer" : "setup page: the model answered", { link: this.#links.id(row), model: ref });
-    return reason ? refused(502, "failed", reason) : { ok: true, model: ref, name };
+    return reason ? refused(502, noConnection(reason, found?.baseUrl) ? "no-connection" : "failed", reason) : { ok: true, model: ref, name };
   }
 
   async local(

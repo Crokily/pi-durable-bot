@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envApiKeyAuth, fauxAssistantMessage, fauxProvider, type Provider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { lanAddress, lanTimes, PageHost } from "../src/pages/host.ts";
 import { qrCode } from "../src/cli/page-link.ts";
@@ -35,7 +35,8 @@ const LAN_IP = "127.0.0.2";
 function chat(id: string): Provider {
   const faux = fauxProvider({ provider: id, models: [{ id: `${id}-large` }, { id: `${id}-small` }] });
   faux.appendResponses(Array.from({ length: 50 }, () => fauxAssistantMessage("OK")));
-  return { ...faux.provider, id, name: "Fake Key", auth: { apiKey: envApiKeyAuth("Fake Key API key", ["FAKE_SETUP_KEY"]) } };
+  const getModels = () => faux.provider.getModels().map((model) => ({ ...model, baseUrl: "https://fake.example/v1" }));
+  return { ...faux.provider, id, getModels, name: "Fake Key", auth: { apiKey: envApiKeyAuth("Fake Key API key", ["FAKE_SETUP_KEY"]) } };
 }
 
 interface Fixture {
@@ -58,6 +59,8 @@ interface State {
   botPages?: BotPages;
   tryGate?: Promise<void>;
   echo?: string;
+  problem?: string;
+  lan?: string;
 }
 
 async function waitUntil(check: () => boolean | Promise<boolean>): Promise<void> {
@@ -89,6 +92,7 @@ async function open(dir: string, state: State = { now: Date.now(), failStarts: 0
     tryModel: async (_models, model) => {
       await state.tryGate;
       if (state.echo) return `401 {"error":{"message":"Incorrect API key provided: ${state.echo}"}}`;
+      if (state.problem) return state.problem;
       return model === "fake-key/fake-key-large" ? '400 {"error":{"message":"model is overloaded","type":"x"}}' : undefined;
     },
     addAgy: async () => [],
@@ -115,7 +119,7 @@ async function open(dir: string, state: State = { now: Date.now(), failStarts: 0
   const cloudflared = async (): Promise<readonly string[]> => {
     throw new Error("no cloudflared in this test");
   };
-  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, botsDir, lanAddress: () => LAN_IP });
+  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, botsDir, lanAddress: () => state.lan ?? LAN_IP });
   await host.start();
   host.register(pages);
   host.serveSetup(setup);
@@ -225,6 +229,12 @@ describe("the setup link", () => {
     expect(state).toMatchObject({ state: "started", mine: true, login: start.json.login, choice: null, bot: null });
     expect((await http(f, "GET", `${path}state`)).json.login).toBeUndefined();
     expect((await http(f, "GET", `${path}ais`, { cookie: "pots_setup=wrong" })).json).toMatchObject({ ok: false, code: "elsewhere" });
+  });
+
+  it("tells a provider that this computer cannot connect to from a model that fails", async () => {
+    const { path, cookie } = await started(f);
+    f.state.problem = "Connection error.: connect ETIMEDOUT 203.0.113.9:443";
+    expect((await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "no-connection" });
   });
 
   it("offers the AIs as structured fields, in the page's language", async () => {
@@ -427,6 +437,17 @@ describe("the setup link", () => {
     await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(200), { interval: 50 });
   });
 
+  it.runIf(process.platform === "linux")("gives a LAN link the address of the network this computer is on now, and goes on serving the earlier ones", async () => {
+    const ask = { local: false, lan: true, language: "en", person: "mia" } as const;
+    const answers = async (url: string) => (await http(f, "GET", new URL(url).pathname, { at: new URL(url).hostname, origin: null }).catch(() => ({ status: 0 }))).status;
+    const home = await f.host.setupLink(ask);
+    f.state.lan = "127.0.0.3";
+    const away = await f.host.setupLink(ask);
+    expect(new URL(away.url).hostname).toBe("127.0.0.3");
+    expect(await answers(away.url)).toBe(200);
+    expect(await answers(home.url)).toBe(200);
+  });
+
   it("never keeps or shows a key the person typed in a reason, nor raw JSON", async () => {
     const { path, cookie } = await started(f);
     const key = "my-local-server-key-123";
@@ -609,6 +630,23 @@ describe("the note on a page reached through a Cloudflare Quick Tunnel", () => {
     expect(facts(chat).note).toContain("run pots chat on the computer");
     expect(facts(renderChatPage({ name: "Ada", lang: "zh", quickTunnel: true })).note).toBe("这个链接经过 Cloudflare 的免费通道，很多网站都这样用。Cloudflare 转发你输入的内容，技术上能看到。如果你在意，可以在 Pots 所在的电脑上运行 pots chat，在那里填写。");
     expect(facts(renderChatPage({ name: "Ada", lang: "en", local: true })).note).toBeUndefined();
+  });
+});
+
+describe("a provider that the computer Pots runs on cannot connect to", () => {
+  const said = (html: string) => (JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(html)![1]!) as { noConnection: string }).noConnection;
+  const setProxy = process.platform === "win32" ? '$env:https_proxy="http://127.0.0.1:7890"' : "export https_proxy=http://127.0.0.1:7890";
+
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it("is said on the page with what to do, and with the proxy that Pots uses", () => {
+    for (const name of ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]) vi.stubEnv(name, undefined);
+    const setup = (lang: "en" | "zh") => said(renderSetupPage({ person: "mia", local: false }, { lang, others: [] }));
+    expect(setup("en")).toBe(`The computer Pots runs on can’t connect to this provider. If that computer needs a proxy, run ${setProxy} in its terminal, with your proxy’s address, and then run pots init there.`);
+    vi.stubEnv("https_proxy", "http://mia:secret@127.0.0.1:7897");
+    expect(setup("zh")).toBe(`Pots 所在的电脑通过代理 http://127.0.0.1:7897 连不上这家服务商。请确认代理已打开。如果代理地址变了，请在那台电脑的终端里运行 ${setProxy}（换成新的地址），再在那里运行 pots init，它会替 Pots 记下新地址。`);
+    const login = renderLoginPage({ state: "open", text: "", provider: null } as unknown as Parameters<typeof renderLoginPage>[0], "Ada", { lang: "en", minutes: 15 });
+    expect(said(login)).toMatch(/ and then run pots login there: it keeps the new address for Pots\.$/);
   });
 });
 

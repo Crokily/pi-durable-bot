@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/feishu/index.ts";
-import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type Happening, NotSent, Unclear } from "../src/core/channel.ts";
 import { noAnswer } from "../src/core/not-connected.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
@@ -716,7 +716,7 @@ describe("Feishu channel: document comments", () => {
     expect(fake.requested("POST", "/drive/v1/files/.*/replies")).toHaveLength(1);
   });
 
-  it("finds a reply whose outcome was lost, but not one it wrote with another send, and cannot tell for a chat", async () => {
+  it("finds a reply whose outcome was lost, but not one it wrote with another send, does not take a missing one for one that was not sent, and cannot tell for a chat", async () => {
     const { docs, channel } = await connectDocs();
     const { comment } = docs.comment(DOC, ALICE, "", [said("done?")]);
     const to = `${DOC_PLACE}/${comment}`;
@@ -729,7 +729,7 @@ describe("Feishu channel: document comments", () => {
     expect(found!.place).toBe(DOC_PLACE);
     expect(found!.message).not.toBe(other.message);
     expect(await channel.translate(found!.raw)).toMatchObject([{ fromMe: true, sendId: "send-2", text: "Yes <3" }]);
-    expect(await channel.findSent!(to, "send-3", since, "No", others)).toBeUndefined();
+    await expect(channel.findSent!(to, "send-3", since, "No", others)).rejects.toThrow(Unclear);
     expect(channel.canFindSent!(to)).toBe(true);
     expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
   });
@@ -967,6 +967,71 @@ describe("Feishu channel: chat Typing reactions", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("adds the hint again after a lost request while the work goes on, and leaves no second one", async () => {
+    const { fake, channel, dir } = await connect();
+    const lost = new Reply(504, { msg: "gateway timeout" });
+    let on: string[] = [];
+    fake.route("POST", path, () => {
+      const id = `r_${fake.requested("POST", path).length}`;
+      on.push(id);
+      return id === "r_1" ? lost : { reaction_id: id };
+    });
+    fake.route("GET", path, () => ({ items: on.map((id) => ({ reaction_id: id, operator: { operator_id: fake.appId, operator_type: "app" } })) }));
+    fake.route("DELETE", `${path}/r_1`, () => ((on = on.filter((id) => id !== "r_1")), {}));
+    await channel.working!.show(at);
+    await until(() => saved(dir).typing[at]! > 0 && on.length === 1);
+    await channel.working!.stop!(at);
+    await channel.working!.show(at);
+    expect(fake.requested("POST", path)).toHaveLength(1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      await channel.working!.show(at);
+      await vi.waitFor(() => expect(saved(dir).typing[at]).toBe(0));
+      await channel.working!.show(at);
+      expect(on).toEqual(["r_2"]);
+      expect(fake.requested("POST", path)).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("adds the hint again when Feishu took it away but its answer was lost, and work goes on there", async () => {
+    const { fake, channel, dir, envLogs } = await connect();
+    const lost = new Reply(504, { msg: "gateway timeout" });
+    let on = false;
+    fake.route("POST", path, () => ((on = true), { reaction_id: "r_typing" }));
+    fake.route("DELETE", `${path}/r_typing`, () => ((on = false), fake.requested("DELETE", `${path}/r_typing`).length === 1 ? lost : {}));
+    await channel.working!.show(at);
+    await until(() => saved(dir).typing[at] === 0);
+    await channel.working!.stop!(at);
+    await until(() => envLogs.some((line) => line.includes("could not remove Typing reaction")));
+    await channel.working!.show(at);
+    await vi.waitFor(() => expect(on).toBe(true));
+    expect(saved(dir).typing[at]).toBe(0);
+  });
+
+  it("asks an app that refuses the hint again after a wait that doubles each time, and says so once", async () => {
+    const { fake, channel, dir, envLogs } = await connect();
+    fake.route("POST", path, () => new Reply(400, { code: 230002, msg: "The bot can not be outside the group." }));
+    const start = Date.now();
+    const asked: number[] = [];
+    const clock = vi.spyOn(Date, "now");
+    try {
+      for (let minute = 0; minute < 120; minute++) {
+        clock.mockReturnValue(start + minute * 60_000);
+        const before = fake.requested("POST", path).length;
+        await channel.working!.show(at);
+        await sleep(0);
+        await vi.waitFor(() => expect(saved(dir).typing).toEqual({}));
+        if (fake.requested("POST", path).length > before) asked.push(minute);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    expect(asked).toEqual([0, 1, 2, 4, 8, 16, 32, 64]);
+    expect(envLogs.filter((line) => line.includes("could not add Typing reaction"))).toHaveLength(1);
   });
 
   it("connects without waiting for old hints and looks up only its own reaction after a crash", async () => {

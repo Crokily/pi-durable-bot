@@ -2,8 +2,12 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Console, Effect } from "effect";
 import { POTS_HOME } from "../core/home.ts";
+import { type Download, downloaded } from "../pages/cloudflared.ts";
 import { openBrowser } from "./ai.ts";
+import { gatewayCall } from "./control.ts";
+import { words } from "./words.ts";
 
 const KEEP_MS = 10 * 60_000;
 
@@ -33,6 +37,17 @@ export function openLink(url: string, home: string = POTS_HOME): string {
   openBrowser(pathToFileURL(file).href);
   return file;
 }
+
+export const onceDownloaded = <A extends { ok: boolean; code?: string }>(askForLink: Effect.Effect<A>) =>
+  Effect.gen(function* () {
+    for (;;) {
+      const answer = yield* askForLink;
+      if (answer.ok || answer.code !== "downloading") return answer;
+      const addresses = yield* gatewayCall("GET", "/setup/address");
+      const download = addresses.ok ? (addresses.result as { download?: Download }).download : undefined;
+      if (download) yield* Console.log(words().tunnelDownloading(downloaded(download)));
+    }
+  });
 
 const UPPER_HALF_BLOCK = "\u2580";
 const BLACK = 16;

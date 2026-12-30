@@ -47,7 +47,7 @@ Do not put the secret in a chat message, a log or any other file.
 
 ## Comments on documents
 
-A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you work, the reply that mentioned you has the `Typing` reaction.
+A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you work for it, the reply that mentioned you has the `Typing` reaction. A child keeps it there when you start it without a `place` as you work on that comment, or with that reply's address; with the comment's address as its `place`, nothing shows.
 
 | Address | What it is |
 |---|---|
@@ -110,7 +110,7 @@ To send a file, upload it with `call`, then post its key:
 
 - Run an app in one place only: Feishu gives each event to one of the app's connections.
 - A post or a card has at most 30 KB in its request body, a text message 150 KB. A longer text is refused, not cut: send it in parts.
-- In chats, people see a `Typing` reaction on the message you work on. This is a reaction, not Feishu's own typing line. Pots takes it away when you send to the chat, stop working, or reach the 10-minute limit. A reaction that Feishu does not remove is tried again in the background, also after a restart. If the tenant runs out of calls, Pots pauses the chat hint and resumes its cleanup after the monthly reset. If the app lacks permission to add chat reactions, it pauses the chat hint until the channel starts again.
+- In chats, people see a `Typing` reaction on the message you work on. This is a reaction, not Feishu's own typing line. Pots takes it away when you send to the chat, stop working, or reach the 10-minute limit; while a child works for that message, it stays until the child ends. A reaction that Feishu does not remove is tried again in the background, also after a restart. If the tenant runs out of calls, Pots pauses the chat hint and resumes its cleanup after the monthly reset. If the app lacks permission to add chat reactions, it pauses the chat hint until the channel starts again.
 - An app's `Typing` in chat is a working sign, even when the app adds it itself by API. In `gw_events` it is `state` with `working_started` or `working_stopped`. It wakes no bot, does not go to the judge, and does not count as having seen the chat. A person's `Typing` and every other reaction are unchanged.
 - The chat hint is on by default. Set `"chatTyping": false` in that Feishu or Lark entry in `bot.json` to turn it off, without changing the hint in document comments. Adding and removing a hint normally takes two OpenAPI calls. If Pots has to find a reaction it already added, such as after a crash, it also uses a call to list the reactions. The standard app scopes in step 3 already include what the hint needs.
 - A click on a card and a comment on a document while you are not running are lost; messages from that time come when you start again.
@@ -120,4 +120,4 @@ To send a file, upload it with `call`, then post its key:
 - On Feishu's free plan, a tenant has a monthly number of OpenAPI calls (10,000, as Feishu last said), reset on the 1st. Each send, reaction, download, history page and other `call` counts; the long connection and contact lookups do not. When they are used up, Feishu answers with code 99991403 until the 1st: say so to the person, and do not try again.
 - Lark's free plan has at most 20 people, Feishu's 100.
 - After Pots was stopped or disconnected, it reads the history of each group and DM, and of at most the 20 most recent topics it knows in each that were active in the week before; replies in other topics are missed.
-- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within 55 minutes does not post twice. After that, Pots does not send it again; you decide. In a comment on a document, Pots looks whether your reply is there, and sends it only if it is not.
+- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within 55 minutes does not post twice. After that, Pots does not send it again; you decide. In a comment on a document, Pots looks whether your reply is there. If it is not, Pots does not send it again either; you decide.

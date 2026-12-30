@@ -3,7 +3,7 @@ import { type ButtonPress, Happening } from "../core/channel.ts";
 import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { BadHappening, ChannelError, failureText, type LogError } from "./errors.ts";
-import { MessageLog } from "./log.ts";
+import { MessageLog, onceFree } from "./log.ts";
 import { Waker } from "./waker.ts";
 
 type Item =
@@ -56,7 +56,7 @@ export class Inbox extends Context.Service<
           const happenings = yield* decodeHappenings(withoutNulls(translated)).pipe(
             Effect.mapError((error) => new BadHappening({ message: `${channel} gave a happening that does not fit: ${error.message}`, channel })),
           );
-          const events = yield* log.apply(channel, eventId, happenings, wakeFrom?.(channel));
+          const events = yield* onceFree(log.apply(channel, eventId, happenings, wakeFrom?.(channel)));
           yield* Effect.annotateCurrentSpan({ happenings: happenings.length, events: events.map((event) => event.id).join(",") });
           for (const event of events) yield* waker.add(event);
           for (const h of happenings) if (h.kind === "message" && h.fromMe && h.place) yield* waker.ownMessage(h.place.address, h.at);

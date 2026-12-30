@@ -7,10 +7,16 @@ import type { ChannelConfig } from "../core/channel.ts";
 import { socketAddress } from "../core/home.ts";
 import { OUTAGE_LINES, type OutageKey, RETIRED_OUTAGE_LINES } from "../core/outage.ts";
 
+export interface FallbackModel {
+  model: string;
+  thinking?: Thinking;
+}
+
 export interface BotDefinition {
   name: string;
   model: string;
   thinking: Thinking;
+  fallback?: FallbackModel[];
   judge: JudgeSetting;
   channels: ChannelConfig[];
   screen?: Record<string, string>;
@@ -88,11 +94,20 @@ export const BOT_ID = /^[a-z0-9][a-z0-9_-]*$/;
 
 const PROVIDER_MODEL = /^[^/]+\/.+$/;
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const ModelRefString = Schema.String.check(Schema.isPattern(PROVIDER_MODEL));
+const FallbackEntry = Schema.Union([
+  ModelRefString,
+  Schema.Struct({
+    model: ModelRefString,
+    thinking: Schema.optionalKey(Schema.Literals(THINKING)),
+  }),
+]);
 
 const Definition = Schema.Struct({
   name: Schema.Trim.check(Schema.isNonEmpty()),
-  model: Schema.String.check(Schema.isPattern(PROVIDER_MODEL)).pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_MODEL))),
+  model: ModelRefString.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_MODEL))),
   thinking: Schema.Literals(THINKING).pipe(Schema.withDecodingDefaultKey(Effect.succeed("medium" as const))),
+  fallback: Schema.optionalKey(Schema.Array(FallbackEntry)),
   judge: Schema.String.check(Schema.makeFilter((judge) => judge === "main" || judge === "off" || PROVIDER_MODEL.test(judge))).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_JUDGE)),
   ),
@@ -142,6 +157,17 @@ function problem(raw: unknown, issue: { message: string; path?: readonly (Proper
       return `"name" is required`;
     case "model":
       return `"model" must be "provider/modelId"`;
+    case "fallback": {
+      if (path.length === 1) return `"fallback" must be a list of "provider/modelId" or {"model": "provider/modelId", "thinking": "<level>"}`;
+      const entry = (raw as { fallback?: unknown[] }).fallback?.[Number(path[1])];
+      if (typeof entry === "object" && entry !== null) {
+        if (Object.hasOwn(entry, "thinking") && !(THINKING as readonly unknown[]).includes((entry as { thinking?: unknown }).thinking)) {
+          return `"fallback" entry ${String(path[1])}: "thinking" must be off, minimal, low, medium, high, xhigh or max`;
+        }
+        return `"fallback" entry ${String(path[1])}: "model" must be "provider/modelId"`;
+      }
+      return `"fallback" entry ${String(path[1])} must be "provider/modelId" or {"model": "provider/modelId", "thinking": "<level>"}`;
+    }
     case "judge":
       return `"judge" must be "main", "off" or "provider/modelId"`;
     case "screen":
@@ -196,6 +222,9 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
       : `${retiredLines.map((key) => `"${key}"`).join(" and ")} in bot.json's "outage" ${retiredLines.length === 1 ? "is" : "are"} no longer used, and ignored: Pots no longer posts ${retiredLines.length === 1 ? "that line" : "those lines"} (docs/when-the-model-cannot-answer.md has the lines it posts). Remove ${retiredLines.length === 1 ? "it" : "them"} from bot.json.`,
   ].filter((each) => each !== undefined);
   const notice = notices.length === 0 ? undefined : notices.join(" ");
+  const fallback = decoded.fallback?.map((entry): FallbackModel =>
+    typeof entry === "string" ? { model: entry } : { model: entry.model, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }) },
+  );
   return {
     text,
     ...(notice === undefined ? {} : { notice }),
@@ -203,6 +232,7 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
       name: decoded.name,
       model: decoded.model,
       thinking: decoded.thinking,
+      ...(fallback === undefined ? {} : { fallback }),
       judge: decoded.judge,
       channels: decoded.channels.map((channel) => ({ ...channel })),
       ...(decoded.screen === undefined ? {} : { screen: { ...decoded.screen } }),

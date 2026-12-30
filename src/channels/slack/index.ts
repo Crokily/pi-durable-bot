@@ -875,7 +875,7 @@ class SlackChannel implements ChannelAdapter {
   }
 
   readonly working: WorkingSign = {
-    every: 90_000,
+    every: 5_000,
     show: (at, signal) => this.#status(at, "is working…", signal),
     stop: (at) => this.#status(at, ""),
   };

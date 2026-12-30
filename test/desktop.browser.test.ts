@@ -85,9 +85,7 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   expect(rotated.visible).toBe(true);
   expect(rotated.scale * 26).toBeGreaterThanOrEqual(43);
 
-  await touch("touchStart", [320, 180]);
-  await touch("touchMove", [356, 180]);
-  await touch("touchEnd");
+  await Promise.all([touch("touchStart", [320, 180]), touch("touchMove", [356, 180]), touch("touchEnd")]);
   expect((await field()).x).toBeGreaterThan(rotated.x + 15);
   await touch("touchStart", [320, 220], [410, 220]);
   await touch("touchMove", [320, 120], [410, 120]);
@@ -203,6 +201,7 @@ it.skipIf(!path)("a small mark on a large desktop opens at 1:1 in a computer bro
     return { scale: r.width / c.width, hit: document.elementFromPoint(r.x + 3840, r.y + 1318) === c,
       hint: !document.querySelector('#hint').hidden };
   })()`)).toEqual({ scale: 1, hit: true, hint: true });
+  expect(await page.eval(`[...document.querySelector('#session').childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.data)`)).toEqual([]);
   expect(await page.eval(`(() => {
     document.querySelector('#more-button').click();
     document.querySelector('#menu [data-mode=actual]').click();

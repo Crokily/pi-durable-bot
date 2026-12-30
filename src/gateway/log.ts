@@ -1,6 +1,6 @@
-import { Clock, Context, Effect, Layer } from "effect";
+import { Clock, Context, Effect, Layer, Schedule } from "effect";
 import type { Address, AutomaticLine, ButtonPress, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
-import type { Sql, SqlExecutor } from "../core/sql.ts";
+import { type Sql, SQLITE, sqliteErrorIn, type SqlExecutor } from "../core/sql.ts";
 import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
 
@@ -350,6 +350,9 @@ export async function dmHandover(sql: SqlExecutor, message: Address): Promise<Ha
 
 export const db = <A>(run: () => Promise<A>): Effect.Effect<A, LogError> => Effect.tryPromise({ try: run, catch: LogError.from });
 
+export const onceFree = <A>(write: Effect.Effect<A, LogError>): Effect.Effect<A, LogError> =>
+  Effect.retry(write, { times: 3, schedule: Schedule.exponential("1 second"), while: ({ cause }) => sqliteErrorIn(cause, [SQLITE.BUSY]) !== undefined });
+
 const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> => Effect.flatMap(Clock.currentTimeMillis, (now) => db(() => run(now)));
 
 function makeLog(sql: Sql): MessageLog["Service"] {
@@ -376,8 +379,8 @@ function makeLog(sql: Sql): MessageLog["Service"] {
       db(() => sql.run("UPDATE gw_inbox SET state = 'error', error = ? WHERE channel = ? AND event_id = ? AND state != 'done'", error, channel, eventId)),
 
     apply: (channel, eventId, happenings, wakeFrom) =>
-      dbAt(async (now) => {
-        const ids = await sql.transaction(async (tx) => {
+      dbAt((now) =>
+        sql.transaction(async (tx) => {
           const ids: number[] = [];
           let dropsRaw = false;
           for (const happening of happenings) {
@@ -391,15 +394,14 @@ function makeLog(sql: Sql): MessageLog["Service"] {
             channel,
             eventId,
           );
-          return ids;
-        });
-        const undecided: UndecidedEvent[] = [];
-        for (const id of ids) {
-          const row = await sql.get<UndecidedEvent>(`${UNDECIDED_SELECT} WHERE e.id = ? AND e.wake IS NULL`, id);
-          if (row) undecided.push(row);
-        }
-        return undecided;
-      }),
+          const undecided: UndecidedEvent[] = [];
+          for (const id of ids) {
+            const row = await tx.get<UndecidedEvent>(`${UNDECIDED_SELECT} WHERE e.id = ? AND e.wake IS NULL`, id);
+            if (row) undecided.push(row);
+          }
+          return undecided;
+        }),
+      ),
 
     undecided: db(() => sql.all<UndecidedEvent>(`${UNDECIDED_SELECT} WHERE e.wake IS NULL ORDER BY e.id`)),
 
@@ -742,7 +744,7 @@ async function applyOne(
   const raw = kept === undefined ? null : JSON.stringify(kept);
 
   if (h.kind === "message" && h.message) {
-    const logged = await tx.get<{ address: string }>("SELECT address FROM gw_messages WHERE address = ?", h.message);
+    const logged = await tx.get<{ deleted_at: number | null }>("SELECT deleted_at FROM gw_messages WHERE address = ?", h.message);
     if (logged) {
       await tx.run(
         `UPDATE gw_messages SET thread = coalesce(thread, ?), send_id = coalesce(send_id, ?), person = coalesce(person, ?), reply_to = coalesce(reply_to, ?),
@@ -759,7 +761,7 @@ async function applyOne(
         h.message,
       );
       await joinThread(tx, h.message, thread, h.threadRoot);
-      const cameEarlier = h.past
+      const cameEarlier = h.past || logged.deleted_at !== null
         ? undefined
         : await tx.get<{ id: number }>(
             "UPDATE gw_events SET wake = NULL, mentions_me = ?, inbox_event = ?, raw = ? WHERE message = ? AND kind = 'message' AND wake = 'log' RETURNING id",

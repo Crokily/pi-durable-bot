@@ -39,7 +39,7 @@ Peça pelo celular. Ele só te chama quando precisa. Mais de 30 empresas também
 
 ## Nos apps de conversa que você já usa
 
-Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams e WhatsApp estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio e participa de chamadas do Google Meet. [Veja o que funciona em cada app](#channels).
+Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams, WhatsApp e iMessage estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio e participa de chamadas do Google Meet. [Veja o que funciona em cada app](#channels).
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="Diga qual app você quer usar. O bot se configura lá: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (prévia) e WhatsApp (prévia). Um só bot em vários apps ao mesmo tempo, com a mesma memória em todos."></p>
 
@@ -89,15 +89,15 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag e Meta Muse são produtos fechado
 | **Código-fonte** | Aberto, MIT | Fechado | Fechado | Fechado | Fechado | Fechado |
 | **Onde roda** | No seu servidor, na sua VM ou no PC do escritório | Nuvem da SpaceXSI; seu desktop, se você permitir | Nuvem da OpenAI; seu computador é opcional | Nuvem da Anthropic; o app de Mac usa os apps que você permitir | Nuvem da Anthropic; runners próprios opcionais, o serviço continua hospedado | Nuvem da Meta; o app de Mac usa o que você permitir |
 | **Modelo** | Qualquer um: sua assinatura, mais de 40 provedores ou um modelo local | A SpaceXSI escolhe por tarefa; sem seletor de modelo | Modelos da OpenAI | Claude | Claude | Modelos da Meta |
-| **Onde você conversa com ele** | Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal, e-mail (endereço próprio), Microsoft Teams, WhatsApp e chamadas do Google Meet (prévias); QQ é o próximo ([Canais](#channels)) | Apps de desktop e celular, Apple Watch, X; Slack e Teams para bots de equipe | ChatGPT, Slack, e-mail; mensagens de texto em beta | App próprio (iOS, Android, Mac) e a web | Slack | App do Muse, WhatsApp, Instagram, Messenger, Facebook |
+| **Onde você conversa com ele** | Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal, e-mail (endereço próprio), Microsoft Teams, WhatsApp, iMessage e chamadas do Google Meet (prévias); QQ é o próximo ([Canais](#channels)) | Apps de desktop e celular, Apple Watch, X, iMessage, Slack; Teams para bots de equipe; chamadas nos planos que as incluem | ChatGPT, Slack, e-mail; mensagens de texto em beta | App próprio (iOS, Android, Mac) e a web | Slack | App do Muse, WhatsApp, Instagram, Messenger, Facebook |
 | **Seus dados** | Ficam na sua máquina, na pasta de cada bot | Enviados à SpaceXSI | Enviados à OpenAI | Enviados à Anthropic | Enviados à Anthropic | Enviados à Meta |
 | **Personalização** | O que você quiser. Altere o código, adicione ferramentas e conecte seus sistemas | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite |
 
-<sub>As informações sobre os demais produtos vêm das páginas públicas de seus fabricantes, conferidas em 14 de dezembro de 2026, e podem ter mudado. Seus dados: com modelos locais para o agente e o avaliador, nada sai da sua máquina; com um modelo hospedado, as solicitações vão para o provedor que você escolheu. Grok Bot, dots, Claude Duet, Claude Tag e Muse são produtos da SpaceXSI (antiga xAI), OpenAI, Anthropic e Meta. O pi-durable-bot não tem vínculo com nenhuma delas.</sub>
+<sub>As informações sobre os demais produtos vêm das páginas públicas de seus fabricantes, conferidas em 14 de dezembro de 2026 (Grok Bot: 28 de dezembro de 2026), e podem ter mudado. Seus dados: com modelos locais para o agente e o avaliador, nada sai da sua máquina; com um modelo hospedado, as solicitações vão para o provedor que você escolheu. Grok Bot, dots, Claude Duet, Claude Tag e Muse são produtos da SpaceXSI (antiga xAI), OpenAI, Anthropic e Meta. O pi-durable-bot não tem vínculo com nenhuma delas.</sub>
 
 **Qualquer modelo.** Entre uma vez com uma assinatura que você já paga, use uma chave de API de qualquer um dos mais de 40 provedores que o [pi](https://github.com/earendil-works/pi) aceita, aponte para qualquer endpoint compatível com a OpenAI (vLLM, SGLang ou um proxy) ou rode um modelo local via Ollama, LM Studio ou llama.cpp. O bot usa a mesma camada de modelos do pi: se o pi consegue usar um modelo, o bot também consegue. Com modelos locais tanto para o agente quanto para o avaliador, nada sai da sua máquina. Você não fica preso a um fornecedor.
 
-**Qualquer canal.** O núcleo só precisa entender cinco coisas: canal, local, thread, mensagem e pessoa. Os detalhes de cada plataforma ficam no adaptador correspondente. Hoje funcionam Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal e e-mail; Microsoft Teams e WhatsApp estão em prévia. Para incluir uma plataforma, basta um novo adaptador, sem reescrever o núcleo. Um bot pode estar em vários canais e continua sendo o mesmo em todos. [Veja o que funciona em cada app](docs/channels.md).
+**Qualquer canal.** O núcleo só precisa entender cinco coisas: canal, local, thread, mensagem e pessoa. Os detalhes de cada plataforma ficam no adaptador correspondente. Hoje funcionam Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal e e-mail; Microsoft Teams, WhatsApp e iMessage estão em prévia. Para incluir uma plataforma, basta um novo adaptador, sem reescrever o núcleo. Um bot pode estar em vários canais e continua sendo o mesmo em todos. [Veja o que funciona em cada app](docs/channels.md).
 
 **Do seu jeito.** Dê ao bot suas próprias ferramentas, dados e fluxos de trabalho. É possível executar vários bots em uma máquina, cada um com seu nome, personalidade, responsabilidades e memória. Um bot pode até editar a própria definição ou criar outro bot.
 
@@ -186,7 +186,7 @@ Construído sobre o [pi-durable](https://github.com/earendil-works/pi), ele regi
 
 ### Quando o modelo não consegue responder
 
-A conexão cai, o provedor fica lento ou falha, ou o limite de uso é atingido. A execução tenta de novo só por pouco tempo, 9 tentativas em cerca de 8,5 minutos, e para na hora quando o limite de uso é atingido. Então o Pots avisa a quem está esperando o motivo, quando o bot volta e como voltar antes, e verifica o modelo com uma requisição mínima: no horário informado pelo provedor, ou a cada 5 minutos por até 6 horas. Assim que o modelo responde, o bot retoma de onde parou. As mensagens que chegam nesse meio-tempo não se perdem. Um agente filho que para fica marcado como falho e libera sua vaga, e o bot decide se ele continua.
+A conexão cai, o provedor fica lento ou falha, ou o limite de uso é atingido. A execução tenta de novo só por pouco tempo, 9 tentativas em cerca de 8,5 minutos, e para na hora quando o limite de uso é atingido. Então o Pots avisa a quem está esperando o motivo, quando o bot volta e como voltar antes, e verifica o modelo com uma requisição mínima: no horário informado pelo provedor, ou a cada 5 minutos por até 6 horas. Assim que o modelo responde, o bot retoma de onde parou. As mensagens que chegam nesse meio-tempo não se perdem. Com outros modelos em `"fallback"` no `bot.json`, o bot continua com o próximo quando o limite de uso é atingido, sem parar, e depois volta. Um agente filho que para fica marcado como falho e libera sua vaga, e o bot decide se ele continua.
 
 Mais em [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer.md): quando uma execução para, por que o Pots verifica o modelo depois disso e quão pequena é essa verificação, o que as pessoas veem e os avisos que o Pots publica em nome do bot, inclusive no idioma de quem está conversando com ele.
 
@@ -196,7 +196,7 @@ Mais em [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer
 
 Um bot pode estar em vários apps de conversa ao mesmo tempo, com a mesma memória. Diga a qual app ele deve se conectar. Ele se configura e só pede ajuda no que não consegue fazer sozinho.
 
-**Melhores opções para equipes: Slack, Discord, Feishu e Lark.** Neles, o bot lê todas as mensagens do grupo, qualquer pessoa da equipe pode falar com ele e os bots leem as mensagens uns dos outros. Assim, vários bots podem trabalhar juntos no mesmo grupo. O Telegram funciona em grupos, mas os bots só leem as mensagens uns dos outros quando o modo Bot-to-Bot Communication está ativado. O WeChat pessoal é para uma pessoa e um bot. No WhatsApp, cada pessoa conversa separadamente com um número comercial.
+**Melhores opções para equipes: Slack, Discord, Feishu e Lark.** Neles, o bot lê todas as mensagens do grupo, qualquer pessoa da equipe pode falar com ele e os bots leem as mensagens uns dos outros. Assim, vários bots podem trabalhar juntos no mesmo grupo. O Telegram funciona em grupos, mas os bots só leem as mensagens uns dos outros quando o modo Bot-to-Bot Communication está ativado. O WeChat pessoal é para uma pessoa e um bot. No WhatsApp, cada pessoa conversa separadamente com um número comercial. No iMessage, por meio de uma empresa chamada Photon, cada pessoa que você indicar conversa com ele em particular; um bot que roda em um Mac pode usar o app Mensagens de lá, também em grupos.
 
 **E-mail.** O bot ganha um endereço de e-mail próprio, como um colega novo: um grátis do AgentMail ou um no seu domínio. Encaminhe um e-mail para ele resolver, ou copie o bot quando marcar um horário com alguém, e ele responde a todos. Ele só acorda com e-mails das pessoas que você permitir.
 
@@ -229,7 +229,7 @@ Se você não tem o Node.js 24 ou mais recente, o script instala o Node.js 24 s�
 
 Dúvidas ou travou? Pergunte no [nosso Discord](https://discord.gg/xuEDHaRts3). Um bot Pots também responde lá.
 
-Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win)).
+Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win) e, quando a sua pasta de usuário tem acentos ou outras letras fora do inglês, como `José`, com a versão mais nova do seu Node.js).
 
 O `pots init` inicia o gateway como serviço em segundo plano (e ele volta a iniciar sozinho: no macOS e no Windows, quando você entra no sistema; no Linux, quando o computador liga; se o Linux não deixar o Pots ativar isso, o Pots para quando você sai da sua conta, e o `pots init` mostra o único comando que o mantém rodando) e abre a página de configuração no seu navegador. Num computador sem interface gráfica, como um servidor via SSH, ele pergunta onde você quer configurar: um link para o celular ou outro dispositivo (pelo endereço público do computador ou por um Quick Tunnel, com QR code), um link na sua rede local (quando o computador tem um endereço privado nela), ou este terminal. O `pots init --link` já mostra o link; o `pots init --terminal` configura no terminal. A página pede que você aceite que o bot tenha controle total do computador e depois faz duas perguntas, no seu idioma (inglês, chinês ou português do Brasil):
 
@@ -279,15 +279,13 @@ O bot usa servidores [MCP](https://modelcontextprotocol.io) por meio do suporte 
 
 Mais em [docs/computer.md](docs/computer.md#mcp-servers): os comandos `pots mcp` e como fazer login.
 
-<a id="community-projects"></a>
+<a id="plugins"></a>
 
-## Projetos da comunidade
+## Plugins
 
-Feitos por outras pessoas; não fazem parte do Pots. Eles podem ler as conversas dos seus bots e usar suas chaves SSH, então rode só aquilo em que você confia.
+O [pots.sh/plugins](https://pots.sh/plugins) lista o que as pessoas fizeram para o Pots: apps, skills e ferramentas, cada um no repositório do próprio autor. Copie lá a mensagem de um plugin e mande para o seu bot. Ele lê o código, pergunta antes se algo parecer arriscado e instala. Listamos os plugins antes de verificá-los, então instale só aquilo em que você confia.
 
-- [Herbotz](https://github.com/hertz-hwang/herbotz), de hertz-hwang: um app nativo de Mac para os bots do seu Mac e dos seus servidores SSH. Converse com eles, leia as conversas deles em outros apps e edite as configurações e a memória.
-
-Fez algo para o Pots? Mostre no [nosso Discord](https://discord.gg/xuEDHaRts3).
+Fez algo para o Pots? [Coloque lá](docs/plugins.md).
 
 <a id="how-it-decides-to-act"></a>
 
@@ -328,6 +326,7 @@ flowchart LR
     FS[Feishu / Lark]
     WX[WeChat]
     WA[WhatsApp]
+    IM[iMessage]
     EM[E-mail]
     T[Terminal]
   end
@@ -349,6 +348,7 @@ flowchart LR
   FS --> I
   WX --> I
   WA --> I
+  IM --> I
   EM --> I
   T --> I
   K --> A
@@ -428,3 +428,7 @@ MIT. O vídeo de demonstração, a trilha, as imagens do céu e o logo em [`docs
 No Windows, o Pots baixa o [UltraVNC](https://uvnc.com) 1.8.3.2 (GPL-3.0) de uvnc.eu na primeira vez em que um bot precisa dele. O Pots não o inclui no pacote.
 
 A página que mostra a tela do computador inclui o [noVNC](https://github.com/novnc/noVNC) 1.7.0 em [`kit/desktop/novnc.js`](kit/desktop/novnc.js), sob a licença MPL 2.0, junto com o pako, sob a licença MIT. Os textos das licenças estão em [`kit/desktop/novnc/`](kit/desktop/novnc). O comando `node scripts/vendor-novnc.ts` gera esse arquivo a partir da versão publicada do noVNC.
+
+---
+
+Quer ver seu logo aqui? Escreva para <colin@pots.sh>.

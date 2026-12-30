@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { WebSocketServer } from "ws";
 import type { Print } from "../gateway/config.ts";
 import { MAX_FILE_BYTES } from "../gateway/files.ts";
@@ -552,9 +553,7 @@ export class PageRequests {
     const resolved = await openFile(folder, segments, sub === "" || sub.endsWith("/"), true);
     if (!resolved) return text(response, 404, "Not found.");
     if (resolved.kind === "folder") return redirect(response, `${sub.split("/").pop()}/${query}`);
-    if (!contentType(resolved.path).startsWith("text/html")) return sendFile(request, response, resolved);
-    const after = await bot.version(link.page);
-    await sendFile(request, response, resolved, before !== undefined && before === after ? after : undefined);
+    await sendFile(request, response, resolved, async () => ((await bot.version(link.page)) === before ? before : undefined));
   }
 
   async #kit(request: IncomingMessage, response: ServerResponse, sub: string): Promise<void> {
@@ -750,8 +749,9 @@ function redirect(response: ServerResponse, location: string, status = 301): voi
   response.end();
 }
 
-async function sendFile(request: IncomingMessage, response: ServerResponse, file: Extract<Resolved, { kind: "file" }>, version?: string): Promise<void> {
-  const { size, handle } = file;
+async function sendFile(request: IncomingMessage, response: ServerResponse, file: Extract<Resolved, { kind: "file" }>, unchangedVersion?: () => Promise<string | undefined>): Promise<void> {
+  await using handle = file.handle;
+  const { size } = file;
   const etag = `W/"${size.toString(16)}-${Math.floor(file.mtimeMs).toString(16)}"`;
   const headers: Record<string, string | number> = {
     "content-type": contentType(file.path),
@@ -765,10 +765,10 @@ async function sendFile(request: IncomingMessage, response: ServerResponse, file
     headers["cache-control"] = "no-store";
     delete headers.etag;
     delete headers["last-modified"];
+    const version = await unchangedVersion?.();
     if (version !== undefined) headers["server-timing"] = `${VERSION_TIMING};desc="${version}"`;
   }
-  const done = async (status: number, extra: Record<string, string | number> = {}) => {
-    await handle.close().catch(() => {});
+  const done = (status: number, extra: Record<string, string | number> = {}) => {
     response.writeHead(status, { ...headers, ...extra });
     response.end();
   };
@@ -789,8 +789,5 @@ async function sendFile(request: IncomingMessage, response: ServerResponse, file
   if (request.method === "HEAD" || size === 0) return done(status, { "content-length": size === 0 ? 0 : end - start + 1 });
   headers["content-length"] = end - start + 1;
   response.writeHead(status, headers);
-  const stream = handle.createReadStream({ start, end, autoClose: true });
-  stream.on("error", () => response.destroy());
-  response.on("close", () => stream.destroy());
-  stream.pipe(response);
+  await pipeline(handle.createReadStream({ start, end }), response).catch(() => {});
 }

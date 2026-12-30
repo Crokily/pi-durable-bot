@@ -11,10 +11,12 @@ import { control, gatewayCall, listBots, userError } from "./control.ts";
 import { initCommand } from "./init.ts";
 import { loginCommand } from "./login.ts";
 import { mcpCommand } from "./mcp.ts";
+import { sayIfNodeMisreads } from "./misread-folder.ts";
 import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
 import { traceCommand } from "./trace.ts";
 import { updateCommand } from "./update.ts";
+import { words } from "./words.ts";
 
 const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 
@@ -44,6 +46,7 @@ const status = Command.make("status", {}, () =>
     yield* Console.log(`home: ${POTS_HOME}`);
     yield* Console.log(`gateway: ${pid === undefined ? "not running" : `running (process ${pid})`}`);
     yield* Console.log(`service: ${service.installed() ? `installed (${service.kind})` : "not installed"}`);
+    if (service.installed() && service.startsAtSignIn && !(yield* service.startsAtSignIn)) yield* Console.log(words().notAtSignIn);
     yield* ServiceLayer.sayIfItStopsAtLogout;
     yield* Console.log(yield* pageServerLine(pid !== undefined));
     if (pid !== undefined) {
@@ -61,12 +64,14 @@ const status = Command.make("status", {}, () =>
           const bot = result as {
             name: string;
             model: string;
+            fallback?: { primary: string; why: string; since: number };
             busy: boolean;
             children?: number;
             channels: { id: string; down?: { since: number; reason?: string } }[];
             lastError?: { at: number; error: string; over?: number };
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
             holds?: Held[];
+            failure?: string;
           };
           for (const hold of bot.holds ?? []) {
             const kept = held.get(hold.model);
@@ -75,6 +80,7 @@ const status = Command.make("status", {}, () =>
           const error = bot.lastError
             ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}${bot.lastError.over === undefined ? "" : ` (a run ended well since, ${new Date(bot.lastError.over).toLocaleString()})`}: ${bot.lastError.error}`
             : "";
+          const failure = bot.failure === undefined ? "" : `; cannot work (${bot.failure}), and starts again by itself once its bot.sqlite can be written and its disk has 8 MB of room`;
           const wait = bot.waiting;
           const waiting = wait
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
@@ -85,7 +91,8 @@ const status = Command.make("status", {}, () =>
             const since = new Date(down.since).toLocaleString();
             return `${channel} (${down.reason === undefined ? `connecting since ${since}` : `disconnected since ${since}: ${down.reason}`})`;
           });
-          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${waiting}${error}`;
+          const model = bot.fallback ? `${bot.model} (fallback for ${bot.fallback.primary}: ${bot.fallback.why})` : bot.model;
+          return `${id}: ${bot.name}, ${model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${failure}${waiting}${error}`;
         }),
         Effect.orElseSucceed(() => `${id}: not running`),
       );
@@ -100,7 +107,7 @@ const status = Command.make("status", {}, () =>
             ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message, a new child or pots login makes a try`
             : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;
       const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
-      const state = hold.passive ? "checked for the children that stopped for it" : "held";
+      const state = !hold.passive ? "held" : hold.children.length > 0 ? "checked for the children that stopped for it" : "checked for a bot that is on a fallback for it";
       yield* Console.log(`model ${hold.model}${hold.all ? " and the other models of its provider" : ""}: ${state}, no answer since ${time(hold.since)} (${hold.why}); ${checks}; last error: ${hold.error}${stopped}`);
     }
   }),
@@ -131,9 +138,10 @@ const serviceInstall = Command.make(
   { system: Flag.Boolean("system").pipe(Flag.withDefault(false), Flag.withDescription("Linux: a system service (needs sudo) instead of a user service.")) },
   (input) =>
     Effect.gen(function* () {
+      yield* sayIfNodeMisreads;
       if (yield* ServiceLayer.outsideTheGateway(["service", "install", ...(input.system ? ["--system"] : [])])) return;
       const service = yield* ServiceLayer.Service;
-      const before = ServiceLayer.beforeRestart();
+      const before = ServiceLayer.beforeRestart(service);
       yield* service.install(input);
       yield* Console.log(yield* ServiceLayer.restarted(before, `Installed and started (${service.kind})`));
       yield* ServiceLayer.sayIfItStopsAtLogout;
@@ -150,9 +158,10 @@ const serviceUninstall = Command.make("uninstall", {}, () =>
 
 const serviceRestart = Command.make("restart", {}, () =>
   Effect.gen(function* () {
+    yield* sayIfNodeMisreads;
     if (yield* ServiceLayer.outsideTheGateway(["service", "restart"])) return;
     const service = yield* ServiceLayer.Service;
-    const before = ServiceLayer.beforeRestart();
+    const before = ServiceLayer.beforeRestart(service);
     yield* service.restart();
     yield* Console.log(yield* ServiceLayer.restarted(before));
   }),

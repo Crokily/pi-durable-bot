@@ -7,7 +7,7 @@ import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments, filesOf, sameFile } from "./files.ts";
 import { answeredNeeded, inPlaceView, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread } from "./judge-input.ts";
-import { type LoggedMessage, MessageLog, type RootlessThread, type UndecidedEvent } from "./log.ts";
+import { type LoggedMessage, MessageLog, onceFree, type RootlessThread, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
 
@@ -41,6 +41,8 @@ export const ANSWER_KINDS: ReadonlySet<string> = new Set(["interaction", "comman
 function answersMe(event: UndecidedEvent): boolean {
   return ANSWER_KINDS.has(event.kind);
 }
+
+const within = ({ thread, message }: UndecidedEvent) => [thread, message].filter((address) => address !== null);
 
 const known = (event: UndecidedEvent) => event.kind !== "other";
 
@@ -160,7 +162,7 @@ export class Waker extends Context.Service<
               }
               const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed({})], { concurrency: "unbounded" });
               const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}), ...now };
-              yield* log.recordWake(wake, ids, decision);
+              yield* onceFree(log.recordWake(wake, ids, decision));
               yield* handOver(bot, wake);
             });
 
@@ -192,7 +194,7 @@ export class Waker extends Context.Service<
           config.print("judge", { place: place.address, events: ids.length, related, respond });
           const by = own ? { by: "own model" as const, ...(set && judgeFailed ? { judgeError: judgeFailed.error } : {}) } : {};
           if (wanted(answer.success, settings)) return yield* deliver("relevant", "relevant", { ...answer.success, ...by });
-          if (!call && bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
+          if (!call && bot.isWorkingOn(place.address, events.flatMap(within))) return yield* deliver("steer", "steer");
           yield* log.setWake(ids, "judge_no");
           yield* Effect.annotateCurrentSpan({ reason: "judge_no" });
         }).pipe(
@@ -268,9 +270,10 @@ export class Waker extends Context.Service<
           const reactions = yield* log.reactions(all.filter((m) => m.deleted_at === null).map((m) => m.address));
           const people = new Map((yield* log.people(mentionedPeople(all))).map((person) => [person.address, person]));
           const threadNames = yield* log.threadNames([...threads, ...shown.flatMap((m) => (m.thread ? [m.thread] : []))]);
+          const openReplies = replies.filter((m) => m.thread === open).length;
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
           const now = yield* Clock.currentTimeMillis;
-          const build = (history: number, withImages: boolean) =>
+          const build = (history: number, withImages: boolean, threadReplies = openReplies) =>
             judgeInput({
               bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
               now,
@@ -289,33 +292,47 @@ export class Waker extends Context.Service<
               people,
               threadNames,
               images: withImages ? images : [],
+              threadReplies,
             });
 
           let history = Math.min(limit, top.length + rootless.length);
           let withImages = images.length > 0;
+          let threadReplies = openReplies;
           let input = build(history, withImages);
+          const shrunk = () => ({ place: place.address, history, images: withImages ? images.length : 0, ...(threadReplies < openReplies ? { thread_replies: threadReplies } : {}) });
           if (judge.fits) {
             const fits = (candidate: ReturnType<typeof build>) => Effect.promise(() => judge.fits!(candidate).catch(() => true));
+            const most = (high: number, candidate: (n: number) => ReturnType<typeof build>) =>
+              Effect.gen(function* () {
+                if (!(yield* fits(candidate(0)))) return undefined;
+                let low = 0;
+                high += 1;
+                while (high - low > 1) {
+                  const middle = Math.floor((low + high) / 2);
+                  if (yield* fits(candidate(middle))) low = middle;
+                  else high = middle;
+                }
+                return low;
+              });
             if (!(yield* fits(input))) {
               let found = false;
               for (const images of withImages ? [true, false] : [false]) {
-                if (!(yield* fits(build(0, images)))) continue;
-                let low = 0;
-                let high = history + 1;
-                if (!images && (yield* fits(build(history, false)))) low = history;
-                while (high - low > 1) {
-                  const middle = Math.floor((low + high) / 2);
-                  if (yield* fits(build(middle, images))) low = middle;
-                  else high = middle;
-                }
-                history = low;
+                const fitting = yield* most(history, (n) => build(n, images));
+                if (fitting === undefined) continue;
+                history = fitting;
                 withImages = images;
                 found = true;
                 break;
               }
-              if (!found) return yield* Effect.fail(new JudgeError({ message: "the new events alone are longer than the judge's model takes", cause: undefined }));
-              config.print("judge input too long", { place: place.address, history, images: withImages ? images.length : 0 });
-              input = build(history, withImages);
+              if (!found) {
+                const fitting = yield* most(openReplies, (n) => build(0, false, n));
+                if (fitting === undefined) return yield* Effect.fail(new JudgeError({ message: "the new events alone are longer than the judge's model takes", cause: undefined }));
+                history = 0;
+                withImages = false;
+                threadReplies = fitting;
+              }
+              config.print("judge input too long", shrunk());
+              input = build(history, withImages, threadReplies);
             }
           }
           const call = place.kind === "call";
@@ -335,13 +352,14 @@ export class Waker extends Context.Service<
             if (failure instanceof JudgeRefused && failure.tooLong) {
               const before = JSON.stringify(input);
               let next = input;
-              while ((history > 0 || withImages) && JSON.stringify(next) === before) {
+              while ((history > 0 || withImages || threadReplies > 0) && JSON.stringify(next) === before) {
                 if (history > 0) history = Math.floor(history / 2);
-                else withImages = false;
-                next = build(history, withImages);
+                else if (withImages) withImages = false;
+                else threadReplies = Math.floor(threadReplies / 2);
+                next = build(history, withImages, threadReplies);
               }
               if (JSON.stringify(next) !== before) {
-                config.print("judge input too long", { place: place.address, history, images: withImages ? images.length : 0 });
+                config.print("judge input too long", shrunk());
                 input = next;
                 continue;
               }

@@ -14,6 +14,7 @@ When the model does not answer (no network, an overloaded provider, a usage limi
 - `outage-hold` a held model gets no requests from any bot, child or judge except one try a minute for new work; before a time the provider named, only for a new message or a new child.
 - `outage-ping` the ping checks the model; the bot carries on when it answers.
 - `outage-status` `pots status` shows since when, why, the next check and the last error.
+- `outage-fallback` with models in `fallback`, a run at a usage limit goes on with the next one, without a line; the bot goes back between runs once a model before it answers.
 - `outage-words` the lines in `bot.json`'s `outage` keys.
 
 ## How to get to it (user POV)
@@ -35,6 +36,7 @@ Preconditions:
 - **Time named.** Make the script answer `{fail: {status: 429, message: "rate limited", headers: {"retry-after": "120"}}}`. No request is in `model.jsonl` until about 2 minutes later.
 - **Time named, far away.** With `"retry-after": "3600"`, a DM gets `I stopped: my model's usage limit is reached. I will carry on by myself at about …. To go on sooner, someone can add usage and write to me, …` at once, and `pots status` says `until … as its provider said, one check then; a new message or a new child makes a try before it`. `verify.ts pots <id> wake --note x` makes no request. Remove the flag, wait a minute and send a DM: the bot answers it long before the named time, and the hold is gone.
 - **New child while held.** Give the bot a second model (`--model helper`), and let the script answer that model as in the step before and start a child on `fake/helper` when a message asks for one. The first child fails. Ask for another a minute later: `model.jsonl` has one `ping` of `helper`, and the bot's next request has the tool result `Not started: Pots stopped asking fake/helper: …`. Remove the flag, wait a minute and ask again: one more `ping`, and the child starts, long before the named time.
+- **Fallback.** Give the bot a second model (`--model helper`, `--bot-json '{"fallback": ["fake/helper"]}'`), and let the script answer 429 `you have reached your session usage limit` for the model `coworker` while the flag is there. In a channel, mention the bot with a job that runs a command for a while. The answer comes from `helper` (`model.jsonl`), no `I stopped` line comes, `working.jsonl` of the platform goes on, and a message without a mention is a `steer` in `gw_events`. `pots status` has `fake/helper (fallback for fake/coworker: usage limit reached)`. Remove the flag while the job runs: `gateway.log` has `returned to primary model` only after the run. Refuse both models: one line, and the first that answers goes on.
 - **Own words.** Start with `--bot-json '{"outage": {"waiting": "我卡住了：{cause}。我会{when}自己继续。"}}'`. The waiting line comes in those words.
 - **New message while held.** While held, send another DM. It is in `gw_messages`, and the bot answers it after it carries on.
 - **Proof.** `verify.ts platform <id> --save outage.txt` (each line with its time), `pots status` output at each step, the `fail` replies and `ping` lines of `model.jsonl`, `gateway.log`.

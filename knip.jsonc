@@ -2,13 +2,13 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   // The CLI, src/cli/pots.ts, comes from the `start` and `pots` scripts in package.json (`bin` names the built file,
   // which knip does not map back). What else runs is loaded by path, so knip cannot follow it:
-  // each channel's index.ts (src/channels/load.ts), src/cli/place.ts (pots update and the install line), the scripts, the page kit's browser scripts (served as files)
+  // each channel's index.ts (src/channels/load.ts), src/cli/place.ts (pots update and the install line), src/cli/pots-cmd.ts (the install line), the scripts, the page kit's browser scripts (served as files)
   // the skills' scripts (run by bots with node), and the verify-pots CLI, its journeys and fixtures (run by coding agents) and its
   // chat app guards (loaded into a run's processes with NODE_OPTIONS).
-  "entry": ["src/channels/*/index.ts", "src/cli/place.ts", "scripts/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}", ".agents/skills/*/verify.ts", ".agents/skills/*/journeys/*.ts", ".agents/skills/verify-pots/*-guard.ts", ".agents/skills/*/fixtures/*.ts"],
+  "entry": ["src/channels/*/index.ts", "src/cli/place.ts", "src/cli/pots-cmd.ts", "scripts/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}", ".agents/skills/*/verify.ts", ".agents/skills/*/journeys/*.ts", ".agents/skills/verify-pots/*-guard.ts", ".agents/skills/*/fixtures/*.ts"],
   "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}", ".agents/skills/**/*.ts"],
   // Not imported, but pinned to the version effect needs; see 0.3.1 in CHANGELOG.md.
   "ignoreDependencies": ["@effect/platform-node-shared"],
-  // Commands of the operating system, not of npm packages (flock, ffmpeg and file: verify-pots on a Linux desktop).
-  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run", "loginctl", "flock", "ffmpeg", "file", "Xvfb"]
+  // Commands of the operating system, not of npm packages (flock, ffmpeg and file: verify-pots on a Linux desktop; prlimit: the full disk of a test).
+  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run", "loginctl", "flock", "ffmpeg", "file", "Xvfb", "prlimit"]
 }

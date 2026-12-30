@@ -4,9 +4,10 @@
 #
 # Pots needs Git for Windows, for its bash, and Node.js 24 or newer. Git comes from winget when it is missing; Windows
 # may ask you to allow it. This uses the node on PATH when it is new enough and npm can install into its global folder.
-# Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js of your own stays as it is. The pots command goes
-# into ~\.pots\bin, first on your PATH. When this computer has bots already, it updates Pots and restarts its service
-# instead of making another bot, so run it again to update.
+# Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js of your own stays as it is. So it does when that one
+# misreads the names of your folders (Find-Misread). The pots command goes into ~\.pots\bin, first on your PATH. When this
+# computer has bots already, it updates Pots and restarts its service instead of making another bot, so run it again to
+# update.
 #
 # Environment: POTS_NO_INIT=1, install only; POTS_HOME, Pots' folder (~\.pots); POTS_PACKAGE, what npm installs
 # (pi-durable-bot), such as a packed .tgz to test; POTS_NODE_MIRROR, where Node.js comes from (https://nodejs.org/dist).
@@ -65,6 +66,22 @@
     return 0
   }
 
+  # The first of Pots' folders whose name a Node.js misreads: before 24.15, and before 25.9 of Node.js 25, rmSync and cpSync
+  # take a name that is not ASCII, such as that of a Chinese user, in the wrong code page. A file stays that Pots deletes,
+  # or Node.js ends without a word. https://github.com/nodejs/node/issues/58768
+  function Find-Misread([string] $Node, [string] $Prefix) {
+    if ("$(& $Node --version)" -notmatch '^v(24\.(\d|1[0-4])|25\.[0-8])\.') { return }
+    $env:USERPROFILE, $potsDir, $Prefix | Where-Object { $_ -match '[^\x00-\x7f]' } | Select-Object -First 1
+  }
+
+  # Run npm for a path: npm writes UTF-8, and PowerShell reads what a program writes in the console's code page.
+  function Read-Utf8([scriptblock] $Run) {
+    $before = [Console]::OutputEncoding
+    # A PowerShell without a console, such as a remote one, cannot change it.
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+    try { & $Run } finally { try { [Console]::OutputEncoding = $before } catch { } }
+  }
+
   # Whether this user can make and write a folder: it, or the first folder above it that exists.
   function Test-Writable([string] $Dir) {
     while ($Dir -and -not (Test-Path $Dir)) { $Dir = Split-Path $Dir }
@@ -73,26 +90,40 @@
     try { [IO.File]::WriteAllText($probe, ''); Remove-Item $probe -Force; return $true } catch { return $false }
   }
 
+  # Windows PowerShell does not read https_proxy. Windows curl does, like PowerShell 7 and npm.
+  function Get-Download([string] $Url, [string] $File) {
+    if ($env:https_proxy -and $PSVersionTable.PSEdition -ne 'Core') {
+      $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+      if (-not (Test-Path $curl)) { Fail 'To install through https_proxy, update Windows to get curl.exe or run the install line in PowerShell 7.' }
+      # Keep the revocation check, but let it work on a network where only the proxy gets out.
+      & $curl -fsSL --ssl-revoke-best-effort -o $File $Url
+      if ($LASTEXITCODE -ne 0) { Fail "Could not download $Url through https_proxy. Check the proxy address and make sure Windows curl is up to date." }
+      return
+    }
+    Invoke-WebRequest $Url -OutFile $File -UseBasicParsing
+  }
+
   # Put Node.js 24 into $nodeDir, from nodejs.org's latest 24 release, checked against its SHA-256.
   function Install-Node([string] $NodeDir) {
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $arch = switch ($arch) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "Node.js has no build for this processor ($arch). Install Node.js 24 or newer, then run this again." } }
     $mirror = if ($env:POTS_NODE_MIRROR) { $env:POTS_NODE_MIRROR } else { 'https://nodejs.org/dist' }
-    $sums = [Text.Encoding]::UTF8.GetString((Invoke-WebRequest "$mirror/latest-v24.x/SHASUMS256.txt" -UseBasicParsing).RawContentStream.ToArray())
-    $line = $sums -split "`n" | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
-    if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
-    $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
-    $sum = $Matches[1]
-    $file = $Matches[2]
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "pots-node-$([guid]::NewGuid())"
     New-Item -ItemType Directory $tmp | Out-Null
     try {
+      $sums = Join-Path $tmp 'SHASUMS256.txt'
+      Get-Download "$mirror/latest-v24.x/SHASUMS256.txt" $sums
+      $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
+      if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
+      $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
+      $sum = $Matches[1]
+      $file = $Matches[2]
       Say "Downloading $($file -replace '\.zip$', '')..."
-      Invoke-WebRequest "$mirror/latest-v24.x/$file" -OutFile (Join-Path $tmp $file) -UseBasicParsing
+      Get-Download "$mirror/latest-v24.x/$file" (Join-Path $tmp $file)
       if ((Get-FileHash (Join-Path $tmp $file) -Algorithm SHA256).Hash -ne $sum.ToUpper()) { Fail "$file does not match its SHA-256 in SHASUMS256.txt" }
-      $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-      if (Test-Path $tar) { & $tar -xf (Join-Path $tmp $file) -C $tmp; if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" } }
-      else { Expand-Archive (Join-Path $tmp $file) -DestinationPath $tmp }
+      # Not tar.exe, which 360 stops as an attack, and not Expand-Archive, which is slow.
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      try { [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $file), $tmp) } catch { Fail "could not unpack ${file}: $($_.Exception.InnerException.Message)" }
       New-Item -ItemType Directory -Force (Split-Path $NodeDir) | Out-Null
       if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
       Move-Item (Join-Path $tmp ($file -replace '\.zip$', '')) $NodeDir
@@ -123,24 +154,28 @@
 
   # Git for Windows.
   if (-not (Find-GitBash)) {
-    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { Fail 'Pots needs Git for Windows. Install it from https://git-scm.com/download/win, then run this again.' }
-    Say 'Installing Git for Windows with winget. Windows may ask you to allow it.'
-    winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements
-    Add-NewPath
-    if (-not (Find-GitBash)) { Fail 'Git for Windows did not install. Install it from https://git-scm.com/download/win, then run this again.' }
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+      Say 'Downloading Git for Windows from GitHub with winget. Windows may ask you to allow it.'
+      try { winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements }
+      catch { Say $_.Exception.Message }
+      Add-NewPath
+    }
+    if (-not (Find-GitBash)) { Fail 'Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, the same 64-bit installer is on a mirror in China: https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe . Install it, then run the Pots install line again.' }
   }
   Ok 'Git for Windows'
 
   # Which Node.js: the one Pots put here before, the one on PATH, or a new one for Pots only.
   $own = $false
+  $misread = $null
   $onPath = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1
   if ((Test-Path (Join-Path $nodeDir 'node.exe')) -and (Node-Major (Join-Path $nodeDir 'node.exe')) -ge 24) {
     $own = $true
     Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (in $nodeDir)"
-  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable (& npm.cmd prefix -g))) {
+  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable ($prefix = Read-Utf8 { & npm.cmd prefix -g })) -and -not ($misread = Find-Misread $onPath.Source $prefix)) {
     Ok "Node.js $(& $onPath.Source --version) (already installed)"
   } else {
-    if ($onPath) { Say "The Node.js on PATH ($(& $onPath.Source --version)) is older than 24, or its npm cannot install here. Pots gets a Node.js of its own, in $nodeDir; yours stays as it is." }
+    if ($misread) { Say "The Node.js on PATH ($(& $onPath.Source --version)) has a fault with folders such as $misread. Pots gets a newer Node.js of its own, in $nodeDir; yours stays as it is." }
+    elseif ($onPath) { Say "The Node.js on PATH ($(& $onPath.Source --version)) is older than 24, or its npm cannot install here. Pots gets a Node.js of its own, in $nodeDir; yours stays as it is." }
     Install-Node $nodeDir
     $own = $true
     Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (installed in $nodeDir)"
@@ -153,7 +188,7 @@
   # alone takes the old one away first.
   function Install-Beside([string] $Npm, [string] $Node, [string] $Prefix) {
     $stage = Join-Path $Prefix "node_modules\.pots-update-$PID"
-    $settings = & $Npm config get globalconfig --prefix $Prefix
+    $settings = Read-Utf8 { & $Npm config get globalconfig --prefix $Prefix }
     & $Npm install --global --prefix $stage --globalconfig $settings --install-links --no-audit --no-fund --loglevel=error $package
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $place = Join-Path $stage 'node_modules\pi-durable-bot\dist\cli\place.js'
@@ -183,16 +218,23 @@
     $entry = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\cli\pots.js'
   } else {
     $node = $onPath.Source
-    $prefix = & npm.cmd prefix -g
+    $prefix = Read-Utf8 { & npm.cmd prefix -g }
     if (Test-Pots $prefix) { Install-Beside 'npm.cmd' $node $prefix } else { & npm.cmd install --global --no-audit --no-fund --loglevel=error $package }
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
-    $entry = Join-Path (& npm.cmd root -g) 'pi-durable-bot\dist\cli\pots.js'
+    $entry = Join-Path (Read-Utf8 { & npm.cmd root -g }) 'pi-durable-bot\dist\cli\pots.js'
   }
   if (-not (Test-Path $entry)) { Fail "npm installed $package, but not in $entry" }
   # The pots command for this Node.js, first on PATH: pots.cmd as the gateway writes it at each start, and pots.ps1 for
   # PowerShell, where a .cmd asks "Terminate batch job?" after Ctrl+C.
   New-Item -ItemType Directory -Force $binDir | Out-Null
-  [IO.File]::WriteAllText((Join-Path $binDir 'pots.cmd'), "@`"$node`" `"$entry`" %*`r`n")
+  $writer = Join-Path (Split-Path $entry) 'pots-cmd.js'
+  if (Test-Path $writer) {
+    & $node $writer $binDir $node $entry
+    if ($LASTEXITCODE -ne 0) { Fail "could not write $(Join-Path $binDir 'pots.cmd')" }
+  } else {
+    # A version from before pots-cmd.js.
+    [IO.File]::WriteAllText((Join-Path $binDir 'pots.cmd'), "@`"$node`" `"$entry`" %*`r`n")
+  }
   # With a byte order mark: Windows PowerShell reads a script without one in the old code page, and the paths may have
   # letters outside ASCII, such as a user's name.
   [IO.File]::WriteAllText((Join-Path $binDir 'pots.ps1'), "& `"$node`" `"$entry`" @args`r`nexit `$LASTEXITCODE`r`n", (New-Object Text.UTF8Encoding $true))
@@ -210,8 +252,8 @@
     $env:PSExecutionPolicyPreference = $null
     $env:PSModulePath = $null
     try {
-      $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
-      ((& $Exe -NoProfile -NonInteractive -EncodedCommand $encoded) -join ' ').Trim()
+      # Not -EncodedCommand, which security programs such as Huorong stop. $Command has no double quotes.
+      ((& $Exe -NoProfile -NonInteractive -Command $Command) -join ' ').Trim()
     } catch { '' } finally {
       $env:PSExecutionPolicyPreference = $policy
       $env:PSModulePath = $modules

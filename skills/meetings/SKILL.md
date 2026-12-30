@@ -34,7 +34,7 @@ description: Take part in a video call (Google Meet) as in a chat - hear, see, s
 | `captions` | `{"language": "…"}` | the language you hear |
 | `look` | | the call as it looks now, and the page's buttons |
 | `press` | `{"button": "More options"}` | any other button of the page; the answer lists the buttons there are then |
-| `leave` | | |
+| `leave` | | goes once what you sent before it is said, half a minute at most; the answer has what was not. When someone speaks into it, you stay, and the answer says so. `stop` first goes at once |
 | a Chrome DevTools method, such as `Runtime.evaluate` | its own; with `"tab": "shared"` on what you present, for example to scroll it | |
 
 - For what none of these does, use the page as a person does, on your screen. It is slower.

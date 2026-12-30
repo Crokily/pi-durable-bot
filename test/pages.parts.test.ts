@@ -194,8 +194,8 @@ describe("password links", () => {
 
   it("refuse a value with a line break, a missing value, a bad file or key, and keep the link open", async () => {
     const link = await f.pages.createSecretLink({ file: "c.env", keys: ["A"] });
-    expect(await f.pages.submitSecret(link.token, form({ A: "a\nB=injected" }))).toEqual({ problem: "The value of A has a line break or another control character; paste it again." });
-    expect(await f.pages.submitSecret(link.token, form({ A: "  " }))).toEqual({ problem: "Fill in every value." });
+    expect(await f.pages.submitSecret(link.token, form({ A: "a\nB=injected" }))).toEqual({ problem: { control: "A" } });
+    expect(await f.pages.submitSecret(link.token, form({ A: "  " }))).toEqual({ problem: "empty" });
     expect((await f.pages.secretLink(link.token))?.state).toBe("open");
     await expect(f.pages.createSecretLink({ file: "../x.env", keys: ["A"] })).rejects.toThrow('bad --file "../x.env"');
     await expect(f.pages.createSecretLink({ file: "x.env", keys: ["1A"] })).rejects.toThrow('bad key "1A"');
@@ -304,6 +304,35 @@ describe("password links", () => {
     expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]);
     expect(await f.sql.get("SELECT state, woken_at IS NOT NULL AS woken, claim FROM bot_secret_links")).toEqual({ state: "used", woken: 1, claim: null });
     expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toBe("A=kept\n");
+  });
+
+  it("open on a page in the person's language, picked from the pots_lang cookie, then the browser, and its form answers in the same language", async () => {
+    const link = await f.pages.createSecretLink({ file: "lang.env", keys: ["A", "B"], text: "Paste <both>" });
+    const host = new PageHost({ home: f.dir, settingsFile: join(f.dir, "settings.json"), binDir: join(f.dir, "bin"), print: () => {} });
+    await host.start();
+    try {
+      host.register(f.pages);
+      const at = async (headers: Record<string, string>, body?: string, action = "") => {
+        const url = new URL(action, `http://127.0.0.1:${host.port}/s/${link.token}`);
+        const answer = await fetch(url, body === undefined ? { headers } : { method: "POST", body, headers: { ...headers, "content-type": "application/x-www-form-urlencoded" } });
+        return { status: answer.status, body: await answer.text() };
+      };
+      const chinese = await at({ "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" });
+      expect(chinese.body).toContain('<html lang="zh-CN">');
+      expect(chinese.body).toContain("<h1>Coworker 需要你填写 2 个密钥</h1>");
+      expect(chinese.body).toContain("Paste &lt;both&gt;");
+      const portuguese = await at({ "accept-language": "zh-CN", cookie: "pots_lang=pt" });
+      expect(portuguese.body).toContain('<html lang="pt-BR">');
+      expect(portuguese.body).toContain("<h1>Coworker precisa de 2 valores secretos</h1>");
+      const action = /<form method="post" action="([^"]*)"/.exec(portuguese.body)![1]!;
+      expect(await at({ "accept-language": "zh-CN" }, "A=one", action)).toMatchObject({ status: 400, body: expect.stringContaining("Preencha todos os valores.") });
+      expect(await at({ "accept-language": "pt-BR,pt;q=0.9" }, "A=one")).toMatchObject({ status: 400, body: expect.stringContaining("Preencha todos os valores.") });
+      expect(await at({ "accept-language": "zh" }, "A=one&B=two")).toMatchObject({ status: 200, body: expect.stringContaining("A、B 已写入 lang.env。") });
+      expect(await at({ "accept-language": "pt" })).toMatchObject({ status: 410, body: expect.stringContaining("Este link já foi usado") });
+      expect(await at({ "accept-language": "zh", cookie: "pots_lang=en" })).toMatchObject({ status: 410, body: expect.stringContaining("This link was already used") });
+    } finally {
+      await host.stop();
+    }
   });
 });
 

@@ -820,7 +820,7 @@ describe("sending", () => {
     }
   });
 
-  it("downloads a file from WhatsApp's hosts with the token, and nowhere else", async () => {
+  it("downloads a file from WhatsApp's hosts with the token", async () => {
     graph.file("MEDIA1", new Uint8Array([1, 2, 3]));
     const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1", type: "image/jpeg" }, AbortSignal.timeout(WAIT_MS));
     const chunks: Uint8Array[] = [];

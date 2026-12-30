@@ -21,6 +21,7 @@ import { type ChannelAdapter, type ChannelConfig, type ChannelSink, type Connect
 import { noAnswer } from "../src/core/not-connected.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
+import { fastClock } from "./support/fast-clock.ts";
 
 const windows = process.platform === "win32";
 const colinKey = dkimKey();
@@ -1005,8 +1006,10 @@ describe("email channel: sending", () => {
 });
 
 it("stops at once while the IMAP server has not answered yet, and the start says so", async () => {
-  const silent = createNetServer(() => {});
+  let connections = 0;
+  const silent = createNetServer(() => void connections++);
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const clock = fastClock();
   try {
     const config = server.config(secrets) as ChannelConfig & { imap: Record<string, unknown> };
     channel = createChannel({ ...config, imap: { ...config.imap, port: (silent.address() as { port: number }).port } }, { botDir: dir, botName: "Juno", log: () => {} }, dns);
@@ -1014,12 +1017,11 @@ it("stops at once while the IMAP server has not answered yet, and the start says
       () => "started",
       (error: unknown) => (error as Error).message,
     );
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const stopped = Date.now();
+    await vi.waitUntil(() => connections > 0);
     await channel.stop();
-    expect(Date.now() - stopped).toBeLessThan(2_000);
     expect(await starting).toMatch(/stopped while it started|closed/);
   } finally {
+    clock.end();
     channel = undefined;
     silent.close();
   }

@@ -14,7 +14,7 @@ import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FormOpening, type Happening, NotSent } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 import { trackPresses } from "./support/buttons.ts";
-import { WAIT_MS } from "./support/limits.ts";
+import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
 const ALICE = { id: "U0ALICE", team_id: "T0LAB", name: "alice", real_name: "Alice Smith", is_bot: false, profile: { display_name: "Alice", real_name: "Alice Smith" } };
@@ -1262,38 +1262,37 @@ describe("sending", () => {
     fake.route("files.delete", () => ({}));
     expect(await channel.call("files.delete", { file: "F0TAKE1PDF" })).toMatchObject({ ok: true });
     expect(fake.called("files.delete")).toEqual([expect.objectContaining({ params: { file: "F0TAKE1PDF" }, files: {} })]);
-    const started = Date.now();
-    await expect(channel.call("files.uploadV2", { channel_id: GENERAL.id, file: join(dir, "missing.pdf"), filename: "missing.pdf" })).rejects.toThrow(
-      `ENOENT: no such file or directory, open '${join(dir, "missing.pdf")}'`,
-    );
-    await expect(
-      channel.call("files.uploadV2", { channel_id: GENERAL.id, file_uploads: [{ file: join(dir, "missing.pdf"), filename: "missing.pdf" }] }),
-    ).rejects.toThrow("ENOENT");
-    expect(Date.now() - started).toBeLessThan(1_000);
-    expect(fake.called("files.getUploadURLExternal")).toEqual([]);
+    const asked = fake.calls.length;
+    const missing = join(dir, "missing.pdf");
+    const failure = (params: Record<string, unknown>) => channel.call("files.uploadV2", params).then(() => "uploaded", (error: Error) => error.message);
+    expect(await failure({ channel_id: GENERAL.id, file: missing, filename: "missing.pdf" })).toBe(`ENOENT: no such file or directory, open '${missing}'`);
+    expect(await failure({ channel_id: GENERAL.id, file_uploads: [{ file: missing, filename: "missing.pdf" }] })).toBe(`ENOENT: no such file or directory, open '${missing}'`);
+    expect(fake.calls).toHaveLength(asked);
   });
 
   it("tries a request again when Slack does not answer it, for a limited time, and then says how long it tried", async () => {
-    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    const requests = { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } };
+    const { fake, channel } = await connect({}, requests);
     fake.route("files.info", (params) => ({ file: { id: params.file } }));
     fake.route("files.delete", () => ({}));
     fake.fail("files.info", 503, 1);
     expect(await channel.call("files.info", { file: "F0ONE" })).toMatchObject({ ok: true });
     expect(fake.called("files.info")).toHaveLength(2);
     fake.fail("files.delete", 408);
-    let started = Date.now();
     await expect(channel.call("files.delete", { file: "F0TAKE1PDF" })).rejects.toThrow(/^An HTTP protocol error occurred: statusCode = 408; tried for \d+ s, then gave up$/);
-    expect(Date.now() - started).toBeLessThan(3_000);
     expect(fake.called("files.delete").length).toBeGreaterThan(1);
+    expect(fake.called("files.delete").length).toBeLessThanOrEqual(requests.retryConfig.retries + 1);
     fake.fail("pins.list", "silent");
-    started = Date.now();
+    const started = Date.now();
     await expect(channel.call("pins.list", { channel: GENERAL.id })).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
-    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(requests.retryConfig.maxRetryTime);
     expect(fake.called("pins.list").length).toBeGreaterThan(1);
+    expect(fake.called("pins.list").length).toBeLessThanOrEqual(Math.ceil(requests.retryConfig.maxRetryTime / requests.timeout));
   });
 
   it("posts a send once when Slack took it but its answer was lost, and again when Slack did not take it", async () => {
-    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    const requests = { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } };
+    const { fake, channel } = await connect({}, requests);
     const posts = async () => ((await channel.call("conversations.history", { channel: GENERAL.id, include_all_metadata: true })) as { messages: SlackMessage[] }).messages;
     for (const [status, sendId] of [["taken", "tool:1"], ["dropped", "tool:2"]] as const) {
       fake.fail("chat.postMessage", status, 1);
@@ -1312,7 +1311,10 @@ describe("sending", () => {
     fake.fail("chat.postMessage", "silent");
     const started = Date.now();
     await expect(channel.send("slack:#C0GENERAL", "hello nobody", "tool:5")).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
-    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(requests.retryConfig.maxRetryTime);
+    const tries = fake.called("chat.postMessage").filter((call) => call.params.markdown_text === "hello nobody");
+    expect(tries.length).toBeGreaterThan(0);
+    expect(tries.length).toBeLessThanOrEqual(Math.ceil(requests.retryConfig.maxRetryTime / requests.timeout));
     expect((await posts()).map((message) => message.text)).not.toContain("hello nobody");
   });
 
@@ -1461,13 +1463,12 @@ describe("Slack typing", () => {
     const { fake, channel } = await connect();
     fake.post(GENERAL.id, { user: ALICE.id, text: "release plan?", ts: TS });
     const working = channel.working!;
-    fake.fail("assistant.threads.setStatus", 429, 1, 1);
-    const started = Date.now();
+    const afterTheTest = (2 * TEST_MS) / 1_000;
+    fake.fail("assistant.threads.setStatus", 429, 1, afterTheTest);
     const shown = working.show(`slack:#C0GENERAL/${TS}`);
     const sent = channel.send("slack:#C0GENERAL", "the plan", "tool:1");
-    await expect(shown).rejects.toThrow(/rate-limit .* 1 second/);
+    await expect(shown).rejects.toThrow(new RegExp(`rate-limit .* ${afterTheTest} second`));
     await sent;
-    expect(Date.now() - started).toBeLessThan(800);
     expect(fake.called("assistant.threads.setStatus")).toHaveLength(1);
     fake.fail("conversations.replies", 429, 1, 1);
     await expect(working.show("slack:#C0GENERAL/1793080299.000100")).rejects.toThrow("rate-limit");

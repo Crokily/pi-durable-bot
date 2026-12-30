@@ -12,7 +12,7 @@ import { MessageLog } from "../src/gateway/log.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
 import { FakeDocs, mention, said } from "./support/feishu-docs.ts";
 import { trackPresses } from "./support/buttons.ts";
-import { WAIT_MS } from "./support/limits.ts";
+import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
 const GROUP = "oc_group0000000000000000000000001";
@@ -494,14 +494,17 @@ describe("Feishu channel: receiving", () => {
     expect(await Effect.runPromise(log.unseen(place, end, end))).toEqual([]);
   });
 
-  it("does not hold up the events after a reaction, or the stop, when the lookup of its message's chat hangs", async () => {
-    const { fake, events, stop } = await connect();
+  it("stores a reaction, and does not hold up the stop, when the lookup of its message's chat hangs", async () => {
+    const { fake, events, stop } = await connect({ requestMs: 2 * TEST_MS });
     fake.route("GET", "/im/v1/messages/om_hang", () => new Promise(() => {}));
-    void fake.push(pushed("im.message.reaction.created_v1", { message_id: "om_hang", reaction_type: { emoji_type: "OK" }, operator_type: "user", user_id: { open_id: ALICE }, action_time: String(TIME) }));
-    await until(() => fake.requested("GET", "/im/v1/messages/om_hang").length === 1);
-    const started = Date.now();
-    await stop();
-    expect(Date.now() - started).toBeLessThan(2_000);
+    const noLimitEnds = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+    try {
+      void fake.push(pushed("im.message.reaction.created_v1", { message_id: "om_hang", reaction_type: { emoji_type: "OK" }, operator_type: "user", user_id: { open_id: ALICE }, action_time: String(TIME) }));
+      await until(() => fake.requested("GET", "/im/v1/messages/om_hang").length === 1);
+      await stop();
+    } finally {
+      noLimitEnds.mockRestore();
+    }
     expect(events.map((event) => event.id)).toEqual([`reaction:created:om_hang:${ALICE}:OK:${TIME}`]);
   });
 

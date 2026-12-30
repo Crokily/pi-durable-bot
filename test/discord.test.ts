@@ -7,7 +7,7 @@ import { DiscordChannel } from "../src/channels/discord/index.ts";
 import { type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
 import { FakeDiscord, Reply } from "./support/discord.ts";
 import { trackPresses } from "./support/buttons.ts";
-import { WAIT_MS } from "./support/limits.ts";
+import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
 const BOT = { id: "100", username: "pots", global_name: "Pots", discriminator: "0", avatar: null, bot: true };
@@ -1088,24 +1088,26 @@ describe("Discord typing", () => {
   it("fails at once on a rate limit, tries once, and never holds up a send", async () => {
     const { fake, channel } = await connect();
     let limited = 1;
+    const afterTheTest = (2 * TEST_MS) / 1_000;
     fake.route("POST", "/channels/\\d+/typing", () =>
-      limited-- > 0 ? new Reply(429, { message: "You are being rate limited.", retry_after: 1, global: false }, { "retry-after": "1", "x-ratelimit-scope": "user" }) : undefined,
+      limited-- > 0
+        ? new Reply(429, { message: "You are being rate limited.", retry_after: afterTheTest, global: false }, { "retry-after": String(afterTheTest), "x-ratelimit-scope": "user" })
+        : undefined,
     );
-    const started = Date.now();
     await expect(channel.working.show("discord:#20")).rejects.toThrow(/rate limit/i);
     await channel.send("discord:#20", "the plan", "tool:1");
-    expect(Date.now() - started).toBeLessThan(800);
     expect(fake.requested("POST", "/channels/\\d+/typing")).toHaveLength(1);
   });
 
   it("looks up the thread on the typing client too: a rate limit there fails at once and holds up no send", async () => {
     const { fake, channel } = await connect();
-    fake.route("GET", "/channels/501", () => new Reply(429, { message: "You are being rate limited.", retry_after: 3, global: false }, { "retry-after": "3", "x-ratelimit-scope": "user" }));
+    const afterTheTest = (2 * TEST_MS) / 1_000;
+    fake.route("GET", "/channels/501", () =>
+      new Reply(429, { message: "You are being rate limited.", retry_after: afterTheTest, global: false }, { "retry-after": String(afterTheTest), "x-ratelimit-scope": "user" }),
+    );
     fake.route("POST", "/channels/\\d+/typing", () => undefined);
-    const started = Date.now();
     await expect(channel.working.show("discord:#20/501")).rejects.toThrow(/rate limit/i);
     await channel.send("discord:#20", "the plan", "tool:1");
-    expect(Date.now() - started).toBeLessThan(800);
     expect(fake.requested("GET", "/channels/501")).toHaveLength(1);
     expect(fake.requested("POST", "/channels/\\d+/typing")).toHaveLength(0);
   });

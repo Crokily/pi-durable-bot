@@ -1,5 +1,7 @@
 # Publish to npm when a version tag (v1.2.3) is pushed. npm trusted publishing: npm checks this workflow's
 # GitHub identity, so the repository holds no npm token and a release needs no 2FA. Provenance comes with it.
+# When a run of ci.yml after a merge to main passes, the same commit goes to npm's `next` tag as an experimental build,
+# without a version commit, a tag or a GitHub release: docs/development.md, Releases.
 #
 # Resolve the tag once. A version commit changes only CHANGELOG.md and the version, on a commit of main whose CI run
 # passed every test and real install on Linux, macOS and Windows. `candidate` checks that, so the tests do not run
@@ -20,27 +22,37 @@ on:
         description: An existing version tag to publish, for example v0.2.0
         required: true
         type: string
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.event_name == 'workflow_run' && 'next' || inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # A fork's pull request can come from a branch named main, so the event and the repository are checked too.
   candidate:
+    if: >-
+      github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
     outputs:
-      commit: ${{ steps.commit.outputs.sha }}
+      commit: ${{ steps.commit.outputs.sha || steps.next.outputs.sha }}
+      version: ${{ steps.commit.outputs.version || steps.next.outputs.version }}
     steps:
       - name: Check the tag
+        if: github.event_name != 'workflow_run'
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Expected a version tag such as v0.2.0"; exit 1
@@ -48,21 +60,24 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
+          ref: ${{ github.event.workflow_run.head_sha || (github.event_name == 'push' && github.sha) || format('refs/tags/{0}', env.RELEASE_TAG) }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Resolve the commit and check its version
+        if: github.event_name != 'workflow_run'
         id: commit
         run: |
           VERSION=$(node -p "require('./package.json').version")
           [ "v$VERSION" = "$RELEASE_TAG" ] || { echo "Tag $RELEASE_TAG, package.json $VERSION"; exit 1; }
           sha=$(git rev-parse --verify HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # From the tagged commit back, the first commit with a run of ci.yml that passed the nine jobs below: on main after
       # a merge, or by hand with mode=full. A pull request's run tests GitHub's merge of it, not its head.
       - name: Only the version changed since a commit of main whose CI passed every test and real install
+        if: github.event_name != 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -111,9 +126,41 @@ jobs:
             }
           '
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.event_name == 'workflow_run'
+        with:
+          node-version: 24
+
+      # An older commit whose run ended later, such as after a rerun, leaves npm's next as it is.
+      - name: The experimental build of this commit, when it is newer than npm's next
+        if: github.event_name == 'workflow_run'
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          nine='[("test", "install", "install-script") as $job | ("ubuntu-latest", "macos-latest", "windows-latest") as $os
+            | "\($job) (\($os))"]'
+          missing=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" \
+            --jq "$nine - [.jobs[] | select(.conclusion == \"success\") | .name] | length") || { echo "GitHub's API did not answer. Run this job again."; exit 1; }
+          [ "$missing" = 0 ] || { echo "Run $RUN did not pass every test and real install."; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "$(git rev-parse HEAD) is not on main."; exit 1; }
+          [ -e scripts/next-version.ts ] || { echo "This commit is older than the experimental builds."; exit 0; }
+          code=$(curl -sS -o "$RUNNER_TEMP/next.json" -w '%{http_code}' --max-time 30 https://registry.npmjs.org/pi-durable-bot/next)
+          case "$code" in
+            200) published=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/next.json") ;;
+            404) published= ;;
+            *) echo "npm answered HTTP $code for the next tag. Run this job again."; exit 1 ;;
+          esac
+          node scripts/next-version.ts "$published"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
     needs: candidate
+    if: needs.candidate.outputs.version != ''
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.candidate.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,9 +173,13 @@ jobs:
 
       - run: npm ci
 
+      - name: The version of the experimental build
+        if: github.event_name == 'workflow_run'
+        run: npm version "$VERSION" --no-git-tag-version --ignore-scripts
+
       - name: Release notes from CHANGELOG.md
+        if: github.event_name != 'workflow_run'
         run: |
-          VERSION=${RELEASE_TAG#v}
           mkdir -p "$RUNNER_TEMP/release"
           awk -v v="$VERSION" '/^## /{p = index($0, "## " v " ") == 1 || $0 == "## " v; next} p' CHANGELOG.md > "$RUNNER_TEMP/release/release-notes.md"
           [ -s "$RUNNER_TEMP/release/release-notes.md" ] || { echo "CHANGELOG.md has no section for $VERSION"; exit 1; }
@@ -136,7 +187,9 @@ jobs:
       # The artifact is uploaded before the check below runs the installed dependencies, so their code cannot change
       # what the publish job gets. The publish job still runs only when this whole job, the check too, passes.
       - name: Pack the package
-        run: npm pack --silent --pack-destination "$RUNNER_TEMP/release"
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          npm pack --silent --pack-destination "$RUNNER_TEMP/release"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -155,10 +208,12 @@ jobs:
           POTS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/global/bin/pots" status
 
   publish:
-    needs: build
+    needs: [candidate, build]
     runs-on: ubuntu-latest
     permissions:
       id-token: write
+    env:
+      VERSION: ${{ needs.candidate.outputs.version }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -179,10 +234,10 @@ jobs:
         working-directory: ${{ runner.temp }}/release
         run: |
           TARBALL=$(echo pi-durable-bot-*.tgz)
-          [ "$TARBALL" = "pi-durable-bot-${RELEASE_TAG#v}.tgz" ] || { echo "Expected the tarball of $RELEASE_TAG, got $TARBALL"; exit 1; }
+          [ "$TARBALL" = "pi-durable-bot-$VERSION.tgz" ] || { echo "Expected the tarball of $VERSION, got $TARBALL"; exit 1; }
           # npm takes the name, the version and publishConfig (a registry, a tag) from the package.json in the tarball.
           tar -xzOf "$TARBALL" package/package.json > "$RUNNER_TEMP/package.json"
-          EXPECTED_VERSION=${RELEASE_TAG#v} REPO_URL="git+https://github.com/$GITHUB_REPOSITORY.git" node -e '
+          EXPECTED_VERSION=$VERSION REPO_URL="git+https://github.com/$GITHUB_REPOSITORY.git" node -e '
             const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
             const repo = typeof p.repository === "string" ? p.repository : p.repository?.url;
             const bad = [];
@@ -192,7 +247,7 @@ jobs:
             if ("publishConfig" in p) bad.push("publishConfig is set");
             if (bad.length) { console.error("The package.json in the tarball is not as expected: " + bad.join(", ")); process.exit(1); }
           ' "$RUNNER_TEMP/package.json"
-          if [[ "$RELEASE_TAG" == *-* ]]; then
+          if [[ "$VERSION" == *-* ]]; then
             npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --provenance --ignore-scripts --tag next
           else
             npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --provenance --ignore-scripts
@@ -200,6 +255,7 @@ jobs:
 
   release:
     needs: publish
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     permissions:
       contents: write

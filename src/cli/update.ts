@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command } from "effect/cli";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
-import { isNewer, SEMVER } from "../core/release.ts";
+import { distTagOf, isNewer, SEMVER } from "../core/release.ts";
 import { removeDeadStages, stageIn } from "../core/stage.ts";
 import { PACKAGE_NAME, VERSION, WINDOWS_INSTALL_LINE } from "../core/version.ts";
 import { gatewayCall, userError } from "./control.ts";
@@ -13,6 +13,8 @@ import * as ServiceLayer from "./service.ts";
 
 const windows = process.platform === "win32";
 const INSTALL_LINE = windows ? WINDOWS_INSTALL_LINE : "curl -fsSL https://pots.sh/install.sh | sh";
+const CHANNELS = { next: "next", stable: "latest" } as const;
+const isChannel = (word: string): word is keyof typeof CHANNELS => Object.hasOwn(CHANNELS, word);
 
 type Run = (args: readonly string[], show?: boolean) => { ok: boolean; out: string };
 
@@ -66,13 +68,15 @@ const gatewayVersion = gatewayCall("GET", "/version").pipe(
 export const update = (installed: Installed, asked?: string) =>
   Effect.gen(function* () {
     const { root, version, npm, pots, place, service } = installed;
-    if (asked !== undefined && !SEMVER.test(asked)) return yield* Effect.fail(userError(`"${asked}" is not a version such as ${version}`));
+    if (asked !== undefined && !SEMVER.test(asked) && !isChannel(asked)) return yield* Effect.fail(userError(`"${asked}" is not a version such as ${version}, next or stable`));
     const prefix = npmPrefix(installed);
     if (prefix === undefined) return yield* Effect.fail(userError(`this Pots (${root}) is not in npm's global folder. Update it with what installed it, then run pots service install.`));
 
-    const newest = asked ?? npm(["view", PACKAGE_NAME, "version", "--prefer-online", "--loglevel=error"]).out;
+    const tag = asked === undefined ? distTagOf(version) : isChannel(asked) ? CHANNELS[asked] : undefined;
+    const newest = tag ? npm(["view", `${PACKAGE_NAME}@${tag}`, "version", "--prefer-online", "--loglevel=error"]).out : asked!;
     if (!SEMVER.test(newest)) return yield* Effect.fail(userError("npm did not say which version is the newest. Nothing was changed."));
-    const target = asked ?? (isNewer(newest, version) ? newest : version);
+    const target = asked === undefined ? (isNewer(newest, version) ? newest : version) : newest;
+    if (asked === "stable" && isNewer(version, target)) yield* Console.log(`Pots ${target}, the stable version, is older than ${version}: what came after it is left out.`);
 
     if (target !== version) {
       yield* Console.log(`Updating Pots ${version} to ${target} in ${prefix}…`);
@@ -90,6 +94,7 @@ export const update = (installed: Installed, asked?: string) =>
         const what = left ? `Pots ${left} is installed.` : `The Pots in ${root} does not run now. To repair it, run the install line: ${INSTALL_LINE}`;
         return yield* Effect.fail(userError(`Pots ${target} was not installed, and the gateway was not restarted. ${what}`));
       }
+      if (distTagOf(target) !== distTagOf(version)) yield* Console.log(`From now on, pots update installs the newest ${distTagOf(target) === "next" ? "experimental build" : "stable version"}.`);
     }
 
     if ((yield* gatewayVersion) === target) return yield* Console.log(`Pots ${target} is installed and running${asked ? "" : ", and it is the newest version"}.`);
@@ -110,7 +115,12 @@ const npm = join(dirname(process.execPath), windows ? "npm.cmd" : "npm");
 
 export const updateCommand = Command.make(
   "update",
-  { version: Argument.String("version").pipe(Argument.optional, Argument.withDescription("Install this version instead of the newest one on npm.")) },
+  {
+    version: Argument.String("version").pipe(
+      Argument.optional,
+      Argument.withDescription("Install this version instead of the newest one on npm; next: move to the experimental builds; stable: move back."),
+    ),
+  },
   ({ version }) =>
     Effect.flatMap(ServiceLayer.Service, ({ installed }) =>
       update(

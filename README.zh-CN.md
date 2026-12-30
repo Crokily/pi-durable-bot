@@ -250,14 +250,14 @@ irm https://pots.sh/install.ps1 | iex
 | `pots chat` | 在这个终端里跟 bot 聊；`--browser` 在这台电脑的浏览器里打开同一个聊天，`--link` 给出带二维码的链接，在别的设备上打开 |
 | `pots status` | 网关、服务和每个 bot 的状态，以及可用的更新 |
 | `pots service install \| uninstall \| restart \| logs` | 把网关作为后台服务：macOS 上用 launchd，Linux 上用 systemd（服务器上加 `--system`），Windows 上用任务计划程序。`install` 和 `restart` 会等新的网关跑起来，再报告它的版本和正在运行哪些 bot |
-| `pots update [<version>]` | 把 Pots 更新到 npm 上的最新版，或你指定的版本，并重启它的服务 |
+| `pots update [<version> \| next \| stable]` | 把 Pots 更新到 npm 上的最新版，或你指定的版本，并重启它的服务。`next` 换到实验版，`stable` 换回稳定版 |
 | `pots start` | 改为在这个终端里运行网关 |
 | `pots bot new \| list` | 新建 bot、列出 bot |
 | `pots trace` | bot 做了什么：最近几次唤醒，或者某一次唤醒从事件到运行的全过程、它启动的子 agent 的运行、它发出的消息，以及每次模型请求有多少由服务商的 prompt cache 提供 |
 | `pots admin <command>` | Windows：以管理员身份运行命令，不弹 Windows 的提示；`--check` 看能不能用，`--setup` 向 Windows 申请一次 |
 | `pots children [--stop <id> \| --stop-all]` | bot 为较长的活启动的子 agent：每个的 thinking 等级、bot 给它选的模型、正在干活的那些在做什么；也可以停掉它们 |
 
-升级：运行 `pots update`。它在旧版本旁边装新版本，新版本装完整之前，旧版本一直在。更新中途断了，就再运行一次。如果 `pots` 跑不起来，或者版本太旧、还没有这个命令，就再运行一次安装命令。
+升级：运行 `pots update`。它在旧版本旁边装新版本，新版本装完整之前，旧版本一直在。更新中途断了，就再运行一次。如果 `pots` 跑不起来，或者版本太旧、还没有这个命令，就再运行一次安装命令。两个稳定版之间有实验版：每个通过全部测试的改动出一版。`pots update next` 换到实验版，之后 `pots update` 装最新的实验版。`pots update stable` 换回稳定版，稳定版更旧也照样换回。
 
 Pots 每天向 npm 查一次最新版本，请求里只有包名。查到新版后，`pots status` 会显示。你私聊的第一个 bot 觉得新版对你有用，才会在聊天时顺带提一句。你同意后，它会升级 Pots，重启这台电脑上的所有 bot。你说「先不升」或没回，即使又出了新版，它也不再问。只有你升级之后，才会有下一次提醒，两次至少隔一周。
 

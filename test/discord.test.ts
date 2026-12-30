@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordChannel } from "../src/channels/discord/index.ts";
-import { type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
+import { type ChannelSink, type ConnectionChange, type Happening, MAY_HAVE_BEEN_SENT, NotSent } from "../src/core/channel.ts";
 import { FakeDiscord, Reply } from "./support/discord.ts";
 import { trackPresses } from "./support/buttons.ts";
 import { WAIT_MS } from "./support/limits.ts";
@@ -806,6 +806,26 @@ describe("Discord channel", () => {
     expect(unclear).not.toBeInstanceOf(NotSent);
     await fake.close();
     await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent));
+  });
+
+  it("posts a message from call once when Discord may have taken it, says that it may have gone through, and tries other calls again", async () => {
+    const { fake, channel } = await connect();
+    const answers: Reply[] = [];
+    fake.route("POST", "/channels/(\\d+)/messages", (request, match) => answers.shift() ?? message({ id: "901", channel_id: match[1], author: BOT, content: request.body.content, channel_type: undefined, guild_id: undefined }));
+    fake.route("GET", "/channels/20/pins", () => answers.shift() ?? []);
+    answers.push(new Reply(502, { message: "Bad Gateway" }));
+    await expect(channel.call("POST /channels/20/messages", { content: "hi" })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+    expect(fake.requested("POST", "/channels/20/messages")).toHaveLength(1);
+    answers.push(new Reply(403, { message: "Missing Access", code: 50001 }));
+    const refused = await channel.call("POST /channels/20/messages", { content: "hi" }).catch((error: Error) => error);
+    expect(String(refused)).toContain("Missing Access");
+    expect(String(refused)).not.toContain(MAY_HAVE_BEEN_SENT);
+    answers.push(new Reply(429, { message: "You are being rate limited.", retry_after: 0, global: false }, { "retry-after": "0" }));
+    expect(await channel.call("POST /channels/20/messages", { content: "hi again" })).toMatchObject({ content: "hi again" });
+    expect(fake.requested("POST", "/channels/20/messages")).toHaveLength(4);
+    answers.push(new Reply(502, { message: "Bad Gateway" }));
+    expect(await channel.call("GET /channels/20/pins", {})).toEqual([]);
+    expect(fake.requested("GET", "/channels/20/pins")).toHaveLength(2);
   });
 
   it("sends with a nonce from the send ID, and replies as Discord replies", async () => {

@@ -8,7 +8,7 @@ import { NegotiateError } from "@microsoft/teams.apps";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, TeamsChannel, type TeamsEndpoints } from "../src/channels/teams/index.ts";
 import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
-import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, ConnectionChange, Happening } from "../src/core/channel.ts";
+import { type ChannelHttp, type ChannelRequest, type ChannelResponse, type ChannelSink, type ConnectionChange, type Happening, MAY_HAVE_BEEN_SENT } from "../src/core/channel.ts";
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 import { trackPresses } from "./support/buttons.ts";
 import { WAIT_MS } from "./support/limits.ts";
@@ -693,6 +693,25 @@ describe("Teams: sending", () => {
     let tries = 0;
     fake.route("PUT", "/teams/v3/conversations/.*/reactions/.*", () => (++tries < 2 ? NO_ANSWER : undefined));
     await channel.react(`teams:#${CHAT}/1731800000005`, "👍", false);
+    expect(tries).toBe(2);
+  });
+
+  it("posts a message from call once when Teams may have taken it, says that it may have gone through, and tries other calls again", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
+    const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
+    for (const answer of [NO_ANSWER, DROPPED, new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } })]) {
+      const before = posts();
+      fake.route("POST", "/teams/v3/conversations/.*/activities", () => answer);
+      await expect(channel.call(`POST /v3/conversations/${CHAT}/activities`, { type: "message", text: "hi" })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(posts()).toBe(before + 1);
+    }
+    let tries = 0;
+    fake.route("POST", "/teams/v3/conversations/.*/activities", () => (++tries < 2 ? new Reply(429, { error: { code: "TooManyRequests", message: "slow down" } }, { "retry-after": "0" }) : { id: "1731800000300" }));
+    expect(await channel.call(`POST /v3/conversations/${CHAT}/activities`, { type: "message", text: "hi" })).toEqual({ id: "1731800000300" });
+    expect(tries).toBe(2);
+    tries = 0;
+    fake.route("PUT", "/teams/v3/conversations/.*/activities/.*", () => (++tries < 2 ? NO_ANSWER : { id: "1731800000005" }));
+    await channel.call(`PUT /v3/conversations/${CHAT}/activities/1731800000005`, { type: "message", text: "hi, changed" });
     expect(tries).toBe(2);
   });
 

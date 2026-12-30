@@ -609,6 +609,93 @@ describe("Feishu channel: receiving", () => {
   });
 });
 
+describe("Feishu channel: choices", () => {
+  const chat = `feishu:#${GROUP}`;
+  const choice = (n: number, label: string, button: Record<string, unknown> = {}) => ({
+    tag: "column",
+    elements: [{ tag: "button", text: { tag: "plain_text", content: label }, behaviors: [{ type: "callback", value: { id: `once:choice:${n}`, choice: label } }], ...button }],
+  });
+  const card = (markdown: string, ...columns: unknown[]) => ({
+    schema: "2.0",
+    config: { update_multi: true },
+    body: { elements: [{ tag: "markdown", content: markdown }, { tag: "column_set", flex_mode: "flow", columns }] },
+  });
+
+  it("sends choices in a chat as a card with the text and a single-use button for each, the same card again for the same send, and logs the whole text", async () => {
+    const { channel, fake } = await connect();
+    fake.route("POST", "/im/v1/messages", (request) =>
+      apiMessage({
+        message_id: "om_ask",
+        msg_type: request.body.msg_type,
+        body: { content: JSON.stringify({ title: "", elements: [[{ tag: "text", text: "Post it?" }], [{ tag: "button", text: "发" }]] }) },
+        sender: { id: fake.appId, id_type: "app_id", sender_type: "app" },
+      }),
+    );
+    const choices = ["发", "改一下", "不发"];
+    expect(channel.buttons!(chat, choices)).toBe(true);
+    expect(channel.buttons!(`feishu:@${ALICE}`, choices)).toBe(true);
+    const sent = await channel.send(chat, "Post it?\nAsk <feishu:@ou_bob> first.", "send-c", undefined, choices);
+    const [request] = fake.requested("POST", "/im/v1/messages");
+    expect(request!.body).toMatchObject({ receive_id: GROUP, msg_type: "interactive" });
+    expect(JSON.parse(request!.body.content)).toEqual(card("Post it?  \nAsk <at id=ou_bob></at> first.", choice(1, "发"), choice(2, "改一下"), choice(3, "不发")));
+    const [own] = await channel.translate(sent.raw);
+    expect(own).toMatchObject({ kind: "message", fromMe: true, sendId: "send-c", message: `${chat}/om_ask`, text: "Post it?\nAsk ou_bob first.\n[button: 发]\n[button: 改一下]\n[button: 不发]" });
+    expect((own!.raw as { body: { content: string } }).body.content).toBe(request!.body.content);
+
+    await channel.send(chat, "Post it?\nAsk <feishu:@ou_bob> first.", "send-c", undefined, choices);
+    expect(fake.requested("POST", "/im/v1/messages")[1]!.body).toEqual(request!.body);
+  });
+
+  it("wakes on the first press with the choice's label and who chose it, marks it on the card, and only logs a later press", async () => {
+    const logged: Record<string, unknown[]> = {};
+    const { channel, fake, sink, events, one } = await connect({ logged });
+    const presses = trackPresses(sink);
+    await one(received({ text: "hello" }));
+    const sent = await channel.send(chat, "Post it?", "send-c", undefined, ["发", "不发"]);
+    const [own] = await channel.translate(sent.raw);
+    logged[sent.message] = [own!.raw];
+    const press = (n: number, label: string, who: string) =>
+      pushed(
+        "card.action.trigger",
+        { operator: { open_id: who }, context: { open_chat_id: GROUP, open_message_id: sent.message.split("/").at(-1) }, action: { tag: "button", value: { id: `once:choice:${n}`, choice: label } } },
+        String(TIME * 1000),
+      );
+
+    const marked = card("Post it?", choice(1, "发", { disabled: true }), choice(2, "不发", { disabled: true, text: { tag: "plain_text", content: "✓ 不发 — Alice" } }));
+    expect(await fake.push(press(2, "不发", ALICE))).toEqual({ code: 200, data: { card: { type: "raw", data: marked } } });
+    expect(await channel.translate(events.at(-1)!.raw)).toMatchObject([
+      { kind: "interaction", message: sent.message, person: { address: `feishu:@${ALICE}`, name: "Alice" }, text: 'used button with value {"id":"choice:2","choice":"不发"}' },
+    ]);
+    expect(await fake.push(press(1, "发", BOB))).toEqual({ code: 200, data: {} });
+    expect(presses).toEqual([sent.message, sent.message]);
+
+    const edited = { ...(own!.raw as object), updated: true, body: { content: JSON.stringify(marked) } };
+    expect(await channel.translate({ source: "history", message: edited })).toMatchObject([{ kind: "edit", message: sent.message, text: "Post it?\n[button: 发]\n[button: ✓ 不发 — Alice]" }]);
+  });
+
+  it("says why choices go as a numbered list: a document comment, or more buttons, longer labels or more bytes than a card holds; and counts the buttons in a message's size", async () => {
+    const { channel, fake } = await connect();
+    expect(channel.buttons!(`${DOC_PLACE}/c1`, ["yes", "no"])).toBe("a Feishu document comment has no buttons");
+    const reason = "a Feishu card holds at most 66 buttons, each of at most 100 characters, and 30 KB in all";
+    const most = Array.from({ length: 66 }, (_, index) => `choice ${index + 1}`);
+    expect(channel.buttons!(chat, most)).toBe(true);
+    expect(channel.buttons!(chat, [...most, "one more"])).toBe(reason);
+    expect(channel.buttons!(chat, ["x".repeat(100)])).toBe(true);
+    expect(channel.buttons!(chat, ["x".repeat(101)])).toBe(reason);
+    expect(channel.buttons!(chat, Array.from({ length: 60 }, (_, index) => `${index}${"字".repeat(90)}`))).toBe(reason);
+
+    await channel.send(chat, "Which?", "send-most", undefined, most);
+    const tagged = (node: unknown): number =>
+      Array.isArray(node) ? node.reduce((sum: number, each) => sum + tagged(each), 0)
+        : node && typeof node === "object" ? Number("tag" in node) + tagged(Object.values(node)) : 0;
+    expect(tagged(JSON.parse(fake.requested("POST", "/im/v1/messages")[0]!.body.content).body)).toBeLessThanOrEqual(200);
+
+    const long = "字".repeat(9_000);
+    expect(channel.checkText!(chat, long)).toBeUndefined();
+    expect(channel.checkText!(chat, long, undefined, most)).toMatch(/at most 30 KB.*Send it in parts/);
+  });
+});
+
 describe("Feishu channel: document comments", () => {
   async function connectDocs(options: Parameters<typeof connect>[0] = {}) {
     const fake = await fakeFeishu();
@@ -1224,7 +1311,7 @@ describe("Feishu channel: sending", () => {
     await channel.call(`POST /open-apis/im/v1/messages/${answer.data.message_id}/reply`, { msg_type: "interactive", content: buttons, reply_in_thread: true });
     await until(() => events.length === 3);
     const [reply] = await channel.translate(events[2]!.raw);
-    expect(reply).toMatchObject({ kind: "message", fromMe: true, message: `feishu:#${GROUP}/om_reply1`, thread: `feishu:#${GROUP}/${answer.data.message_id}`, text: "**Ship it?**\nYes" });
+    expect(reply).toMatchObject({ kind: "message", fromMe: true, message: `feishu:#${GROUP}/om_reply1`, thread: `feishu:#${GROUP}/${answer.data.message_id}`, text: "**Ship it?**\n[button: Yes]" });
     await expect(channel.call("SEND message", {})).rejects.toThrow(/call takes/);
   });
 

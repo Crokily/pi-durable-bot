@@ -153,6 +153,38 @@ createServer((req, res) => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("pots page desktop waits while a program it needs downloads, says how far it is, and then gives the link", async () => {
+    const home = join(gateway.home, "downloading-home");
+    const pal = join(home, "bots", "pal");
+    mkdirSync(pal, { recursive: true });
+    writeFileSync(join(pal, "bot.json"), "{}");
+    const still = ["still downloading UltraVNC, Pots' VNC server (6 of 17 MB)", "still downloading cloudflared, the program that makes the link (12 of 38 MB)"];
+    const fake = join(home, "bot.mjs");
+    writeFileSync(
+      fake,
+      `import { createServer } from "node:http";
+const still = ${JSON.stringify(still)};
+let asked = 0;
+createServer((req, res) => {
+  const answer = asked < still.length ? { ok: false, error: still[asked++], code: "downloading" } : { ok: true, result: { link: "D3", url: "https://made.trycloudflare.com/d/token/", via: "quick-tunnel" } };
+  res.writeHead(answer.ok ? 200 : 400).end(JSON.stringify(answer));
+}).listen(${JSON.stringify(botPaths(pal).socket)});
+`,
+    );
+    const process_ = spawn(process.execPath, [fake], { stdio: "ignore" });
+    try {
+      await waitFor(() => existsSync(botPaths(pal).socket));
+      const result = await gateway.run(["page", "desktop", "--text", "Sign in, then press Done", "--bot", "pal"], {
+        env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" },
+      });
+      expect(result.stderr).toBe(still.map((line) => `${line}\n`).join(""));
+      expect(JSON.parse(result.stdout)).toEqual({ link: "D3", url: "https://made.trycloudflare.com/d/token/", via: "quick-tunnel" });
+      expect(result.status).toBe(0);
+    } finally {
+      process_.kill();
+    }
+  });
+
   it("ends when a command is done, after all its output, also when something left a connection open", async () => {
     const held = join(gateway.home, "held.mjs");
     writeFileSync(

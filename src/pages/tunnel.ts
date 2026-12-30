@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { request, within } from "../core/request.ts";
 import type { Print } from "../gateway/config.ts";
-import { type Download, downloaded } from "./cloudflared.ts";
+import { answerDue, type Download, untilDownloaded } from "../core/download.ts";
 
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
 /** cloudflared logs this once a connection is registered: https://github.com/cloudflare/cloudflared/blob/2026.10.7/connection/observer.go#L64 */
@@ -18,13 +18,6 @@ function tunnelProblem(tail: readonly string[], ended?: string): string {
   if (/\b429\b|Too Many Requests/i.test(text)) return "Cloudflare refused a new Quick Tunnel for now (too many requests); try again in a few minutes";
   if (/no such host|dial tcp|i\/o timeout|network is unreachable|connection refused/i.test(text)) return "cloudflared could not reach Cloudflare: is this computer online?";
   return ended ? `cloudflared ended at once (${ended})` : "cloudflared gave no address; try again in a minute";
-}
-
-export class StillDownloading extends Error {
-  readonly controlCode = "downloading";
-  constructor(download: Download) {
-    super(`cloudflared, the program that makes the link, is still downloading (${downloaded(download)}); try again in a minute`);
-  }
 }
 
 export interface TunnelOptions {
@@ -43,7 +36,6 @@ export type TunnelState = "off" | "starting" | "ready" | "waiting";
 
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
 const DNS_WAIT_MS = 20_000;
-const DOWNLOAD_WAIT_MS = 45_000;
 const RETRY_NOTE_MS = 10 * 60_000;
 const DNS_RECHECK_MS = 30_000;
 
@@ -137,22 +129,16 @@ export class QuickTunnel {
     return this.#download;
   }
 
-  async ensure(): Promise<string> {
+  async ensure(due = answerDue(this.#options.downloadWaitMs)): Promise<string> {
     this.#stop.signal.throwIfAborted();
     if (!this.#address) {
       this.#supervising ??= this.#supervise().finally(() => (this.#supervising = undefined));
-      if (this.#program) await this.#waitForProgram(this.#program);
+      if (this.#program) await untilDownloaded(this.#program, "cloudflared, the program that makes the link", () => this.#download, due);
       this.#stop.signal.throwIfAborted();
     }
     if (!this.#address) return this.#waitForAddress();
     this.#recheckDns(this.#address);
     return this.#address;
-  }
-
-  async #waitForProgram(program: Promise<unknown>): Promise<void> {
-    const late = Promise.withResolvers<never>();
-    const timer = setTimeout(() => late.reject(new StillDownloading(this.#download ?? { received: 0 })), this.#options.downloadWaitMs ?? DOWNLOAD_WAIT_MS);
-    await Promise.race([program, late.promise]).finally(() => clearTimeout(timer));
   }
 
   #waitForAddress(): Promise<string> {

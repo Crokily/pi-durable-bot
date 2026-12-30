@@ -13,7 +13,7 @@ import { decodeVncPasswordFile, KEYSYM, openKeyPresser, type VncTarget } from ".
 import { adminDir, adminTaskProblem, isElevated, registrationScript, runAsAdmin, runThroughTask, serveRequests, setupAdmin, writeAdminLauncher } from "../src/windows/admin.ts";
 import { listenerOf, type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
 import { wscriptArguments } from "../src/windows/launcher.ts";
-import { ensureUltraVnc, type OwnVnc, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
+import { ensureUltraVnc, type OwnVnc, PotsVnc, ultraVncDir, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
 import { waitFor } from "./support/gateway.ts";
 import { FakeVnc } from "./support/vnc.ts";
 
@@ -271,18 +271,28 @@ describe("UltraVNC", () => {
   let base: string;
   const served = new Map<string, Buffer>();
   let requests = 0;
+  let piece: { bytes: number; everyMs: number } | undefined;
+  let silent = false;
   beforeEach(async () => {
     requests = 0;
+    piece = undefined;
+    silent = false;
     server = createServer((req, res) => {
       requests++;
+      if (silent) return;
       const body = served.get(req.url ?? "");
       if (!body) return void res.writeHead(404).end();
-      res.writeHead(200, { "content-length": body.length }).end(body);
+      res.writeHead(200, { "content-length": body.length });
+      if (!piece) return void res.end(body);
+      const { bytes, everyMs } = piece;
+      const send = (at: number) => (res.destroyed ? undefined : at >= body.length ? res.end() : res.write(body.subarray(at, at + bytes), () => setTimeout(send, everyMs, at + bytes)));
+      send(0);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
   afterEach(async () => {
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
@@ -317,6 +327,45 @@ describe("UltraVNC", () => {
     await expect(ensureUltraVnc(other, { release: { ...release, files: { "x64/ddengine64.dll": "0".repeat(64) } }, version: "9.9" })).rejects.toThrow("the UltraVNC archive has no x64/ddengine64.dll");
     await expect(ensureUltraVnc(other, { release: { ...release, url: `${base}/missing.zip` }, version: "9.9" })).rejects.toThrow("could not download UltraVNC 9.9");
     expect(readdirSync(other)).toEqual([]);
+  });
+
+  it("takes a slow download, says how far it is, and gives up on one that stands still", async () => {
+    served.set("/uvnc.zip", archive);
+    const release: UltraVncRelease = { url: `${base}/uvnc.zip`, sha256: sha(archive), files: { "x64/winvnc.exe": sha(program) } };
+    piece = { bytes: Math.ceil(archive.length / 10), everyMs: 100 };
+    const told: number[] = [];
+    const dir = await ensureUltraVnc(temp(), { release, version: "slow", stallMs: 2_000, progress: ({ received, total }) => told.push(received / total!) });
+    expect(readdirSync(dir)).toEqual(["winvnc.exe"]);
+    expect(told.length).toBeGreaterThan(5);
+    expect(told.at(-1)).toBe(1);
+    piece = { bytes: 5, everyMs: 5_000 };
+    const bin = temp();
+    await expect(ensureUltraVnc(bin, { release, version: "still", stallMs: 1_000 })).rejects.toThrow(`could not download UltraVNC still from ${base}/uvnc.zip: nothing came for 1 seconds`);
+    expect(readdirSync(bin)).toEqual([]);
+  });
+
+  it("tells who has to answer by a time how far UltraVNC's download is, and goes on with it to the end", async () => {
+    served.set("/uvnc.zip", archive);
+    const release: UltraVncRelease = { url: `${base}/uvnc.zip`, sha256: sha(archive), files: { "x64/winvnc.exe": sha(program) } };
+    piece = { bytes: Math.ceil(archive.length / 10), everyMs: 200 };
+    const bin = temp();
+    const vnc = new PotsVnc({ home: temp(), bin, secrets: temp(), release });
+    await expect(vnc.acquire({ due: AbortSignal.timeout(100) })).rejects.toMatchObject({
+      controlCode: "downloading",
+      message: expect.stringMatching(/^still downloading UltraVNC, Pots' VNC server \(\d+ of \d+ MB\)$/),
+    });
+    await waitFor(() => existsSync(join(ultraVncDir(bin), "winvnc.exe")));
+    expect(requests).toBe(1);
+  });
+
+  it("tells the progress of the download that runs now, not of one that failed before it", async () => {
+    const big = Buffer.alloc(2_000_000, "x");
+    const whole = zip({ "x64/winvnc.exe": { data: big, stored: true } });
+    served.set("/uvnc.zip", Buffer.concat([whole.subarray(0, -1), Buffer.from("?")]));
+    const vnc = new PotsVnc({ home: temp(), bin: temp(), secrets: temp(), release: { url: `${base}/uvnc.zip`, sha256: sha(whole), files: { "x64/winvnc.exe": sha(big) } } });
+    await expect(vnc.acquire({ due: new AbortController().signal })).rejects.toThrow("does not match its SHA-256");
+    silent = true;
+    await expect(vnc.acquire({ due: AbortSignal.timeout(100) })).rejects.toMatchObject({ controlCode: "downloading", message: "still downloading UltraVNC, Pots' VNC server (0 MB)" });
   });
 
   it("writes its password as UltraVNC reads it, and settings that keep it on this computer", () => {

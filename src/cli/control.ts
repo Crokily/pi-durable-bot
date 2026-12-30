@@ -71,11 +71,14 @@ export const controlAnswer = (bot: string, method: "GET" | "POST", path: string,
 export const printResult = (result: unknown) => Console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
 
 async function callEndpoint(socketPath: string, method: string, path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
-  const answer = await rawCall(socketPath, method, path, body, signal).catch((error: unknown) => {
-    throw new Error(`the bot is not running (${error instanceof Error ? error.message : String(error)}); start it with pots service install or pots start`);
-  });
-  if (!answer.body.ok) throw new Error(answer.body.error ?? "failed");
-  return answer.body.result;
+  for (;;) {
+    const answer = await rawCall(socketPath, method, path, body, signal).catch((error: unknown) => {
+      throw new Error(`the bot is not running (${error instanceof Error ? error.message : String(error)}); start it with pots service install or pots start`);
+    });
+    if (answer.body.ok) return answer.body.result;
+    if (answer.body.code !== "downloading") throw new Error(answer.body.error ?? "failed");
+    process.stderr.write(`${answer.body.error}\n`);
+  }
 }
 
 const CONTROL_TIMEOUT_MS = 120_000;

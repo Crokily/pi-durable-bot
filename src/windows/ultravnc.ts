@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
+import { type Download, downloadFile, type DownloadOptions, untilDownloaded } from "../core/download.ts";
 import { BIN_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { readSecrets, writeSecrets } from "../core/env-file.ts";
 import { encodeVncPasswordFile, VNC_HOST, VncError, type VncTarget } from "../pages/rfb.ts";
@@ -33,7 +34,6 @@ export const ULTRAVNC: UltraVncRelease = {
 export const VNC_SERVICE = "PotsVnc";
 export const VNC_PASSWORD_FILE = "pots-vnc.env";
 const FIRST_PORT = 5909;
-const DOWNLOAD_MS = 5 * 60_000;
 const LISTEN_MS = 30_000;
 export const VNC_GRACE_MS = 30_000;
 
@@ -80,7 +80,10 @@ export const ultraVncDir = (binDir = BIN_DIR, version = ULTRAVNC_VERSION) => joi
 
 const downloadsInFlight = new Map<string, Promise<string>>();
 
-export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRelease; version?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {}): Promise<string> {
+export function ensureUltraVnc(
+  binDir = BIN_DIR,
+  options: DownloadOptions & { release?: UltraVncRelease; version?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {},
+): Promise<string> {
   const release = options.release ?? ULTRAVNC;
   const dir = ultraVncDir(binDir, options.version);
   if (Object.keys(release.files).every((path) => existsSync(join(dir, baseName(path))))) return Promise.resolve(dir);
@@ -88,19 +91,16 @@ export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRe
   if (running) return running;
   const download = (async () => {
     options.print?.("downloading UltraVNC", { version: options.version ?? ULTRAVNC_VERSION });
-    let archive: Buffer;
-    try {
-      const response = await fetch(release.url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_MS) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      archive = Buffer.from(await response.arrayBuffer());
-    } catch (error) {
-      throw new Error(`could not download UltraVNC ${options.version ?? ULTRAVNC_VERSION} from ${release.url}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const got = sha256(archive);
-    if (got !== release.sha256) throw new Error(`the UltraVNC archive from ${release.url} does not match its SHA-256 (got ${got})`);
     const part = `${dir}.${randomBytes(6).toString("hex")}.part`;
+    const zip = join(part, "UltraVNC.zip");
     try {
       mkdirSync(part, { recursive: true });
+      const got = await downloadFile(release.url, zip, options).catch((error: unknown) => {
+        throw new Error(`could not download UltraVNC ${options.version ?? ULTRAVNC_VERSION} from ${release.url}: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      if (got !== release.sha256) throw new Error(`the UltraVNC archive from ${release.url} does not match its SHA-256 (got ${got})`);
+      const archive = readFileSync(zip);
+      rmSync(zip);
       for (const [path, expected] of Object.entries(release.files)) {
         const data = unzipEntry(archive, path);
         if (!data) throw new Error(`the UltraVNC archive has no ${path}`);
@@ -233,7 +233,7 @@ export interface VncUse {
 }
 
 export interface OwnVnc {
-  acquire(options?: { lockScreen?: boolean }): Promise<VncUse>;
+  acquire(options?: { lockScreen?: boolean; due?: AbortSignal }): Promise<VncUse>;
 }
 
 function listening(port: number): Promise<boolean> {
@@ -282,17 +282,20 @@ export class PotsVnc implements OwnVnc {
   readonly #bin: string;
   readonly #secrets: string;
   readonly #print: (message: string, data?: Record<string, unknown>) => void;
+  readonly #release: UltraVncRelease | undefined;
+  #download: Download | undefined;
   #users = 0;
   #running: Promise<VncMode> | undefined;
   #stopTimer: ReturnType<typeof setTimeout> | undefined;
   #portable: ChildProcess | undefined;
   #lifecycle: Promise<unknown> = Promise.resolve();
 
-  constructor(options: { home?: string; bin?: string; secrets?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {}) {
+  constructor(options: { home?: string; bin?: string; secrets?: string; print?: (message: string, data?: Record<string, unknown>) => void; release?: UltraVncRelease } = {}) {
     this.#home = options.home ?? POTS_HOME;
     this.#bin = options.bin ?? BIN_DIR;
     this.#secrets = options.secrets ?? SECRETS_DIR;
     this.#print = options.print ?? (() => {});
+    this.#release = options.release;
     process.once("exit", () => this.#portable?.kill());
   }
 
@@ -306,7 +309,8 @@ export class PotsVnc implements OwnVnc {
     return next;
   }
 
-  async acquire(options: { lockScreen?: boolean } = {}): Promise<VncUse> {
+  async acquire(options: { lockScreen?: boolean; due?: AbortSignal } = {}): Promise<VncUse> {
+    if (options.due) await untilDownloaded(this.#ultraVnc(), "UltraVNC, Pots' VNC server", () => this.#download, options.due);
     clearTimeout(this.#stopTimer);
     this.#users++;
     let released = false;
@@ -337,6 +341,10 @@ export class PotsVnc implements OwnVnc {
       release();
       throw error;
     }
+  }
+
+  #ultraVnc(): Promise<string> {
+    return ensureUltraVnc(this.#bin, { print: this.#print, progress: (download) => (this.#download = download), ...(this.#release ? { release: this.#release } : {}) });
   }
 
   async adoptLeftovers(): Promise<void> {
@@ -389,7 +397,7 @@ export class PotsVnc implements OwnVnc {
 
   async #start(): Promise<VncMode> {
     if (process.platform !== "win32") throw new VncError("Pots runs a VNC server of its own only on Windows");
-    const files = await ensureUltraVnc(this.#bin, { print: this.#print });
+    const files = await this.#ultraVnc();
     const port = await this.#choosePort();
     const settings = ultraVncSettings({ port, password: this.#password() });
     if (await this.#serviceReady(settings, files)) {

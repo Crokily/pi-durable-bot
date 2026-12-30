@@ -129,9 +129,9 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 
 ## Releases
 
-A release starts from a commit of main whose CI run after the merge passed: all tests and the real installs on the three systems. That run also put the commit on npm's `next` as an experimental build (below): take one whose build has run for a while without trouble. Main keeps taking pull requests while the release goes out.
+A stable version goes out from a commit of main whose experimental build (below) has run for a while without trouble. The version of an experimental build ends in its commit, such as `.gea7cc93`. Main keeps taking pull requests while the release goes out.
 
-1. Check out that commit: `git switch --detach <commit>`. `gh run list --workflow ci.yml --branch main --event push` shows main's runs. A merge whose run a newer merge took the place of has none: run everything on it with `mode=full` (above), from a branch at it. It gets no experimental build.
+1. Check out that commit: `git switch --detach <commit>`. Its CI run after the merge passed all tests and the real installs on the three systems, and `release.yml` checks that run again. A merge whose run a newer merge took the place of has neither that run nor an experimental build, so it does not go out. `mode=full` (above) on a branch at it tests it, but makes no experimental build. Only 0.9.17 may go out from such a commit, `30db2860`: it was chosen before the experimental builds began.
 2. Add the new version's section to [CHANGELOG.md](../CHANGELOG.md): `## 0.3.0 (2026-10-29)`, then what was added, changed and fixed, in words a user understands. Commit it.
 3. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
 4. Merge the tag into main as it is on GitHub, and push both together: `git fetch origin main && git switch --detach FETCH_HEAD && git merge --no-edit v0.3.0 && git push --atomic origin HEAD:main v0.3.0`. When main has not moved, the merge is a fast-forward. When main moved after the fetch, nothing is pushed: do this step again.

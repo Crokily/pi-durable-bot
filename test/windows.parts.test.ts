@@ -272,11 +272,14 @@ describe("UltraVNC", () => {
   const served = new Map<string, Buffer>();
   let requests = 0;
   let piece: { bytes: number; everyMs: number } | undefined;
+  let silent = false;
   beforeEach(async () => {
     requests = 0;
     piece = undefined;
+    silent = false;
     server = createServer((req, res) => {
       requests++;
+      if (silent) return;
       const body = served.get(req.url ?? "");
       if (!body) return void res.writeHead(404).end();
       res.writeHead(200, { "content-length": body.length });
@@ -289,6 +292,7 @@ describe("UltraVNC", () => {
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
   afterEach(async () => {
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
@@ -340,15 +344,28 @@ describe("UltraVNC", () => {
     expect(readdirSync(bin)).toEqual([]);
   });
 
-  it("tells who needs Pots' VNC server how far UltraVNC's download is, and goes on with it to the end", async () => {
+  it("tells who has to answer by a time how far UltraVNC's download is, and goes on with it to the end", async () => {
     served.set("/uvnc.zip", archive);
     const release: UltraVncRelease = { url: `${base}/uvnc.zip`, sha256: sha(archive), files: { "x64/winvnc.exe": sha(program) } };
     piece = { bytes: Math.ceil(archive.length / 10), everyMs: 200 };
     const bin = temp();
-    const vnc = new PotsVnc({ home: temp(), bin, secrets: temp(), release, downloadWaitMs: 100 });
-    await expect(vnc.acquire()).rejects.toMatchObject({ controlCode: "downloading", message: expect.stringMatching(/^still downloading UltraVNC, Pots' VNC server \(\d+ of \d+ MB\)$/) });
+    const vnc = new PotsVnc({ home: temp(), bin, secrets: temp(), release });
+    await expect(vnc.acquire({ due: AbortSignal.timeout(100) })).rejects.toMatchObject({
+      controlCode: "downloading",
+      message: expect.stringMatching(/^still downloading UltraVNC, Pots' VNC server \(\d+ of \d+ MB\)$/),
+    });
     await waitFor(() => existsSync(join(ultraVncDir(bin), "winvnc.exe")));
     expect(requests).toBe(1);
+  });
+
+  it("tells the progress of the download that runs now, not of one that failed before it", async () => {
+    const big = Buffer.alloc(2_000_000, "x");
+    const whole = zip({ "x64/winvnc.exe": { data: big, stored: true } });
+    served.set("/uvnc.zip", Buffer.concat([whole.subarray(0, -1), Buffer.from("?")]));
+    const vnc = new PotsVnc({ home: temp(), bin: temp(), secrets: temp(), release: { url: `${base}/uvnc.zip`, sha256: sha(whole), files: { "x64/winvnc.exe": sha(big) } } });
+    await expect(vnc.acquire({ due: new AbortController().signal })).rejects.toThrow("does not match its SHA-256");
+    silent = true;
+    await expect(vnc.acquire({ due: AbortSignal.timeout(100) })).rejects.toMatchObject({ controlCode: "downloading", message: "still downloading UltraVNC, Pots' VNC server (0 MB)" });
   });
 
   it("writes its password as UltraVNC reads it, and settings that keep it on this computer", () => {

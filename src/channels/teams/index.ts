@@ -11,6 +11,7 @@ import type { InvokeResponse } from "@microsoft/teams.api";
 import { convertEmojiPlaceholders } from "chat";
 import type {
   Address,
+  AutomaticLine,
   ChannelAdapter,
   ChannelConfig,
   ChannelEnv,
@@ -28,6 +29,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
+import { type Choices, choiceId } from "../../core/choices.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
@@ -126,6 +128,9 @@ export interface TeamsOptions {
 }
 
 const MAX_BYTES = 28_000;
+/** An Adaptive Card shows up to six actions; Teams puts more in an overflow menu (https://learn.microsoft.com/microsoftteams/platform/task-modules-and-cards/cards/cards-format#adaptive-cards-overflow-menu). */
+const MAX_BUTTONS = 6;
+const ADAPTIVE_CARD = "application/vnd.microsoft.card.adaptive";
 const DEFAULT_SERVICE_URL = "https://smba.trafficmanager.net/teams";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 /** The statuses Teams says to retry with backoff (https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-retry-guidance). */
@@ -435,7 +440,7 @@ export class TeamsChannel implements ChannelAdapter {
       mark(node.cells);
     };
     for (const attachment of messageBody.attachments) {
-      if (attachment.contentType !== "application/vnd.microsoft.card.adaptive") continue;
+      if (attachment.contentType !== ADAPTIVE_CARD) continue;
       if (typeof attachment.content === "string") attachment.content = JSON.parse(attachment.content);
       mark(attachment.content);
     }
@@ -986,16 +991,21 @@ export class TeamsChannel implements ChannelAdapter {
     }
   }
 
-  checkText(_to: Address, text: string): string | undefined {
-    return refusal(this.#outgoing(text).text);
+  buttons(_to: Address, choices: Choices): true | string {
+    return choices.length <= MAX_BUTTONS ? true : `Teams shows at most ${MAX_BUTTONS} buttons on a card`;
   }
 
-  async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  checkText(_to: Address, text: string, _line?: AutomaticLine, choices?: Choices): string | undefined {
+    return refusal(this.#outgoing(text).text, choices && choiceCard(choices));
+  }
+
+  async send(to: Address, text: string, sendId: string, _line?: AutomaticLine, choices?: Choices): Promise<SentMessage> {
     const { text: content, entities } = this.#outgoing(text);
-    const refused = refusal(content);
+    const card = choices && choiceCard(choices);
+    const refused = refusal(content, card);
     if (refused) throw new NotSent(refused);
     const target = await beforePost(() => this.#target(to));
-    const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
+    const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}), ...(card ? { attachments: [card] } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
     // An in-thread reply goes to /replyChains/<root> of the containing chat (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads#send-an-in-thread-reply).
     const chat = this.#state.conversations[target.conversation]?.chat ?? target.conversation;
@@ -1465,9 +1475,15 @@ function reactionType(emoji: string): string {
   );
 }
 
-function refusal(text: string): string | undefined {
-  const bytes = Buffer.byteLength(text, "utf8");
-  return bytes > MAX_BYTES ? `Teams allows about ${MAX_BYTES} bytes in one message; this one has ${bytes}. Send it in parts, or as a page.` : undefined;
+function refusal(text: string, card?: unknown): string | undefined {
+  const bytes = Buffer.byteLength(text, "utf8") + (card ? Buffer.byteLength(JSON.stringify(card), "utf8") : 0);
+  return bytes > MAX_BYTES ? `Teams allows about ${MAX_BYTES} bytes in one message; this one has ${bytes}${card ? ", its buttons included" : ""}. Send it in parts, or as a page.` : undefined;
+}
+
+/** The press of an Action.Execute gives its verb and data, not its title (https://learn.microsoft.com/adaptive-cards/authoring-cards/universal-action-model#request-format). */
+function choiceCard(choices: Choices): Record<string, unknown> {
+  const actions = choices.map((choice, index) => ({ type: "Action.Execute", title: choice, verb: choiceId(index), data: { choice } }));
+  return { contentType: ADAPTIVE_CARD, content: { type: "AdaptiveCard", version: "1.5", body: [], actions } };
 }
 
 function escapeHtml(text: string): string {

@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { misreadBy } from "../src/cli/misread-folder.ts";
+import { potsCmd } from "../src/windows/pots-cmd.ts";
 
 const WRITER = fileURLToPath(new URL("../src/cli/pots-cmd.ts", import.meta.url));
 const windows = process.platform === "win32";
@@ -25,6 +26,12 @@ it("pots.cmd names Node.js and Pots by their full paths when these are ASCII", (
   const node = "C:\\Program Files\\nodejs\\node.exe";
   const entry = "C:\\Users\\ada\\AppData\\Roaming\\npm\\node_modules\\pi-durable-bot\\dist\\cli\\pots.js";
   expect(readFileSync(write(join(root, "ascii"), node, entry), "utf8")).toBe(`@"${node}" "${entry}" %*\r\n`);
+});
+
+it("the gateway, which runs through the link that pots.cmd names, writes the same pots.cmd: cmd reads on in the file it runs", () => {
+  const entry = "C:\\Users\\ada\\AppData\\Roaming\\npm\\node_modules\\pi-durable-bot\\dist\\cli\\pots.js";
+  const bin = "C:\\Users\\ada\\.pots\\bin";
+  expect(potsCmd(bin, `${bin}\\pots-node\\node.exe`, entry)).toBe(`@"%~dp0pots-node\\node.exe" "${entry}" %*\r\n`);
 });
 
 it("only a Node.js with the fault misreads a folder, and only one that is not ASCII", () => {

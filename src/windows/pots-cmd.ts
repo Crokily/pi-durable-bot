@@ -4,8 +4,8 @@ import { win32 } from "node:path";
 export const ascii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 
 function nameInAscii(file: string, bin: string, junction: string): string {
-  if (ascii(file)) return file;
   const fromBin = win32.relative(bin, file);
+  if (ascii(file) && !fromBin.startsWith(`${junction}\\`)) return file;
   if (ascii(fromBin)) return `%~dp0${fromBin}`;
   const link = win32.join(bin, junction);
   try {

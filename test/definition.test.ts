@@ -53,7 +53,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, "{ not json");
     await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
     expect(readFileSync(errorFile, "utf8")).toMatch(new RegExp(`JSON|position|token`));
-    expect(await status()).toEqual(["coworker: Renamed, fake/coworker, idle, channels test"]);
+    expect(await status()).toEqual([`coworker: Renamed, fake/coworker, idle, channels test; bot.json has an error, so it keeps its last good settings: ${readFileSync(errorFile, "utf8").trim()}`]);
     gateway.say("general", "alice", `@${ME} still there?`);
     await waitFor(() => gateway.sent().length === 2, { what: "a reply with the running definition" });
 
@@ -204,7 +204,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     write({ wakeFrom: ["meet:@Alice"] });
     await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
     expect(readFileSync(errorFile, "utf8")).toBe(`${why}\n`);
-    expect(await status()).toEqual(["coworker: Coworker, fake/coworker, idle, channels test, meet"]);
+    expect(await status()).toEqual([`coworker: Coworker, fake/coworker, idle, channels test, meet; bot.json has an error, so it keeps its last good settings: ${why}`]);
     await gateway.stop();
     forget("applying bot.json failed");
 
@@ -281,7 +281,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, JSON.stringify({ ...definition, channels: [{ id: CHANNEL, type: "teams", mode: "http", playground: true, port: portInUse }] }));
     await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
     expect(readFileSync(errorFile, "utf8")).toMatch(/^[^;]*EADDRINUSE[^;]*\n$/);
-    expect((await status())[0]).toMatch(/channels broken \(disconnected since .*: channel broken: .*\), test$/);
+    expect((await status())[0]).toMatch(/channels broken \(disconnected since .*: channel broken: .*\), test; bot\.json has an error, so it keeps its last good settings: [^;]*EADDRINUSE[^;]*$/);
 
     writeFileSync(file, JSON.stringify(definition));
     await waitFor(async () => /channels test$/.test((await status())[0]!), { what: "the bot without the channel" });

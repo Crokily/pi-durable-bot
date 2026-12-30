@@ -7,21 +7,21 @@ import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
 import { StoppedLinks } from "./stopped.ts";
 import type { DesktopGeometry } from "./displays.ts";
-import { type Download, ensureCloudflared } from "./cloudflared.ts";
+import { ensureCloudflared } from "./cloudflared.ts";
+import { answerDue, type Download, StillDownloading } from "../core/download.ts";
 import { readSettings, writeSetting } from "./settings.ts";
+import type { PageServerStatus, Via } from "./status.ts";
 import { PageRequests } from "./server.ts";
 import { listBots, nameOf } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
 import { SETUP_OWNER, type SetupLinks, setupPaths } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
 import type { Scope } from "./links.ts";
-import { QuickTunnel, StillDownloading, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
+import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
 
 const KIT_DIR = fileURLToPath(new URL("../../kit/", import.meta.url));
 const RETRY_MS = 30_000;
 const DAY_MS = 86_400_000;
-
-export type Via = "public-url" | "quick-tunnel" | "local" | "lan";
 
 interface Address {
   readonly base?: string;
@@ -42,7 +42,7 @@ export function lanAddress(interfaces: ReturnType<typeof networkInterfaces> = ne
 
 const urlHost = (ip: string) => (ip.includes(":") ? `[${ip}]` : ip);
 
-export class NoAddress extends Error {
+class NoAddress extends Error {
   readonly controlCode = "address";
 }
 
@@ -50,11 +50,11 @@ export const QUICK_TUNNEL_STARTING = "Starting a Cloudflare Quick Tunnel for the
 
 export const QUICK_TUNNEL_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see the page's content, and Cloudflare says Quick Tunnels are for testing and development.";
-export const QUICK_TUNNEL_SECRET_NOTE =
+const QUICK_TUNNEL_SECRET_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see what is typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 export const QUICK_TUNNEL_LOGIN_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, and Cloudflare can see what the page shows and what is typed on it. A device code is safe there. A copy code or a pasted address is not: Cloudflare sees it and the sign-in link, which can be enough to finish the sign-in (Anthropic's sign-in link holds its PKCE verifier). An API key typed on the page is seen as on the password page. Cloudflare says Quick Tunnels are for testing and development.";
-export const QUICK_TUNNEL_DESKTOP_NOTE =
+const QUICK_TUNNEL_DESKTOP_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see your screen and every key typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 
 export const UNCONFIRMED_NOTE = "This link may take a few minutes to open, so wait and try again if it does not open.";
@@ -72,15 +72,6 @@ export interface PageHostOptions {
   readonly botsDir?: string;
   readonly secretsDir?: string;
   readonly lanAddress?: () => string | undefined;
-}
-
-export interface PageServerStatus {
-  port?: number;
-  listening: boolean;
-  problem?: string;
-  via?: Via;
-  address?: string;
-  tunnel?: ReturnType<QuickTunnel["status"]>;
 }
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
@@ -258,7 +249,7 @@ export class PageHost {
     return origins;
   }
 
-  async #address(start: boolean): Promise<Address> {
+  async #address(start: boolean, due?: AbortSignal): Promise<Address> {
     const settings = readSettings(this.#options.settingsFile);
     if (settings.publicUrl) {
       if (this.#tunnel) {
@@ -280,7 +271,7 @@ export class PageHost {
       ...this.#options.tunnel,
     });
     const tunnel = this.#tunnel;
-    return { base: await tunnel.ensure(), via: "quick-tunnel", ...(tunnel.showRetryNote ? { unconfirmed: true } : {}) };
+    return { base: await tunnel.ensure(due), via: "quick-tunnel", ...(tunnel.showRetryNote ? { unconfirmed: true } : {}) };
   }
 
   async #base(input: { local: boolean; lan?: boolean }): Promise<Address> {
@@ -389,10 +380,11 @@ export class PageHost {
     input: { text: string; input?: string; area?: string; minutes?: number; person?: string },
   ): Promise<DesktopGeometry & { link: string; url: string; expires: string; via: Via; note?: string }> {
     this.#ready();
-    const made = await bot.desktop.create(input);
+    const due = answerDue();
+    const made = await bot.desktop.create(input, due);
     let address: Address;
     try {
-      address = await this.#address(true);
+      address = await this.#address(true, due);
     } catch (error) {
       await bot.revoke(made.id);
       throw error;
@@ -578,14 +570,4 @@ export class PageHost {
       ...(this.#tunnel ? { tunnel: this.#tunnel.status() } : {}),
     };
   }
-}
-
-export function describePageServer(status: PageServerStatus | undefined, keptPort: number | undefined): string {
-  if (!status) return `pages: not running${keptPort === undefined ? "" : ` (port ${keptPort})`}`;
-  if (!status.listening) return `pages: not served: ${status.problem ?? "starting"}`;
-  const port = `port ${status.port}`;
-  if (status.problem) return `pages: ${port}; ${status.problem}`;
-  if (status.address) return `pages: ${port}, ${status.address} (${status.via})`;
-  const tunnel = status.tunnel?.error ? `; ${status.tunnel.error}` : "";
-  return `pages: ${port}, no public address yet (quick-tunnel: it starts at the first pots page link${tunnel})`;
 }

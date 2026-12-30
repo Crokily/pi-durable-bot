@@ -186,6 +186,12 @@ export class FakeSlack {
     }
     const upload = /^\/upload\/(\w+)$/.exec(url.pathname);
     if (request.method === "POST" && upload) {
+      const failure = this.#failures.get("upload");
+      if (failure && failure.left > 0 && typeof failure.status === "number") {
+        failure.left--;
+        response.writeHead(failure.status).end();
+        return;
+      }
       const form = await new Response(body, { headers: { "content-type": request.headers["content-type"] ?? "" } }).formData().catch(() => undefined);
       const value = form ? [...form.values()][0] : undefined;
       if (this.uploadDelay) await new Promise((resolve) => setTimeout(resolve, this.uploadDelay));

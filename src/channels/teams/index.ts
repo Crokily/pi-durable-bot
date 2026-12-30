@@ -32,8 +32,9 @@ import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
-import { NoAnswer, noAnswer, notConnected } from "../../core/not-connected.ts";
-import { download, either, request, within } from "../../core/request.ts";
+import { NoAnswer, noAnswer } from "../../core/not-connected.ts";
+import { download } from "../../core/request.ts";
+import { ask } from "../ask.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 type Raw =
@@ -1143,13 +1144,14 @@ export class TeamsChannel implements ChannelAdapter {
     const body = query ? undefined : params;
     if (graph) {
       const base = path.startsWith("/beta/") ? this.#graph.replace(/\/v1\.0$/, "") : this.#graph;
-      return this.#fetch("graph", verb, `${base}${path}${query?.size ? `?${query}` : ""}`, body);
+      return this.#fetch("graph", verb, `${base}${path}${query?.size ? `?${query}` : ""}`, body, { posts: verb === "POST" && /\/(?:messages|replies)$/.test(path) });
     }
     if (!path.startsWith("/v3/")) throw new Error(`a Teams path starts with /v3/, for example /v3/conversations/<ID>/activities; for Microsoft Graph, use "graph:${verb} ${path}"`);
     const conversation = /^\/v3\/conversations\/([^/;]+)/.exec(path)?.[1];
     const [, posted, replied] = (verb === "POST" && (body?.type === undefined || body.type === "message") && /^\/v3\/conversations\/([^/]+)\/activities(?:\/([^/]+))?$/.exec(path)) || [];
     if (posted && conversation) await this.#sink?.sending(this.place(conversation));
-    const result = await this.#fetch("bot", verb, `${this.#serviceUrl(conversation)}${path}${query?.size ? `?${query}` : ""}`, body);
+    const opens = verb === "POST" && path === "/v3/conversations" && body?.activity !== undefined;
+    const result = await this.#fetch("bot", verb, `${this.#serviceUrl(conversation)}${path}${query?.size ? `?${query}` : ""}`, body, { posts: Boolean(posted) || opens });
     const [, changed, edited] = (verb === "PUT" && /^\/v3\/conversations\/([^/]+)\/activities\/([^/]+)$/.exec(path)) || [];
     const id = edited ?? (result as { id?: unknown } | null)?.id;
     if ((posted || changed) && typeof id === "string") {
@@ -1199,44 +1201,44 @@ export class TeamsChannel implements ChannelAdapter {
   async #fetch(kind: "bot" | "graph", method: string, url: string, body?: unknown, { once = false, posts = false } = {}): Promise<unknown> {
     const stopping = this.#stopping.signal;
     const retryMs = this.#endpoints.timeouts?.retry ?? RETRY_MS;
+    const platform = kind === "graph" ? "Microsoft Graph" : "Teams";
     const started = Date.now();
     for (let attempt = 1; ; attempt++) {
-      if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped`);
-      const signal = either(within(this.#requestTimeout), stopping);
-      let wait: number;
-      let failure: string;
-      let sent = false;
+      let failure: NotSent;
       try {
-        const token = await abortable(() => this.#token(kind), signal);
-        sent = true;
-        const response = await request(url, {
-          method,
-          headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), accept: "application/json" },
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-          signal,
-          redirect: "error",
+        return await ask({ platform, changes: posts, ms: this.#requestTimeout, channel: this.id, stopping }, async ({ signal, send, unclear }) => {
+          const token = await abortable(() => this.#token(kind), signal);
+          const response = await send(url, {
+            method,
+            headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), accept: "application/json" },
+            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+            redirect: "error",
+          });
+          const text = await response.text();
+          const data = text ? parseJson(text) : null;
+          if (response.ok) return data;
+          const error = new TeamsError(`${platform} answered ${response.status}${answerText(data, text)}`, RETRY_STATUS.has(response.status) ? (retryAfter(response.headers.get("retry-after")) ?? backoff(attempt)) : undefined);
+          throw response.status >= 500 ? unclear(error) : error;
         });
-        const text = await response.text();
-        const data = text ? parseJson(text) : null;
-        if (response.ok) return data;
-        failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} answered ${response.status}${answerText(data, text)}`;
-        if (posts && response.status >= 500) throw new Unclear(failure);
-        if (!RETRY_STATUS.has(response.status)) throw new TeamsError(failure);
-        wait = retryAfter(response.headers.get("retry-after")) ?? backoff(attempt);
       } catch (error) {
-        if (error instanceof TeamsError || error instanceof Unclear) throw error;
-        if (stopping.aborted) throw new (posts && sent ? Unclear : TeamsError)(`channel ${this.id} stopped`);
-        failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} did not answer: ${errorText(error)}`;
-        if (posts && sent && !notConnected(error)) throw new Unclear(failure, { cause: error });
-        wait = backoff(attempt);
+        if (error instanceof Unclear || stopping.aborted || (error instanceof TeamsError && error.retryAfter === undefined)) throw error;
+        failure = error as NotSent;
       }
-      if (once || Date.now() - started >= retryMs) throw new TeamsError(`${failure}; tried for ${Math.round((Date.now() - started) / 1000)} s, then gave up`);
+      if (once || Date.now() - started >= retryMs) throw new TeamsError(`${failure.message}; tried for ${Math.round((Date.now() - started) / 1000)} s, then gave up`);
+      const wait = (failure instanceof TeamsError ? failure.retryAfter : undefined) ?? backoff(attempt);
       await sleep(Math.min(wait, Math.max(retryMs - (Date.now() - started), 0)), undefined, { signal: stopping }).catch(() => {});
     }
   }
 }
 
-class TeamsError extends NotSent {}
+class TeamsError extends NotSent {
+  readonly retryAfter: number | undefined;
+
+  constructor(message: string, retryAfter?: number) {
+    super(message);
+    this.retryAfter = retryAfter;
+  }
+}
 
 /**
  * The conversation of an activity, without ";messageid=", and the root of its thread: the ";messageid=" of the

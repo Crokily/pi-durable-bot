@@ -43,10 +43,12 @@ export function isNewer(candidate: string, current: string): boolean {
   return comparePrerelease(a[4], b[4]) > 0;
 }
 
+export const distTagOf = (version: string): "next" | "latest" => (SEMVER.exec(version)?.[4] === undefined ? "latest" : "next");
+
 // npm reads its settings from npm_config_* variables in any case: https://docs.npmjs.com/cli/v11/using-npm/config#environment-variables
-function latestUrl(): string {
+function newestUrl(): string {
   const registry = process.env.npm_config_registry || process.env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org";
-  return `${registry.replace(/\/+$/, "")}/${PACKAGE_NAME.replace("/", "%2f")}/latest`;
+  return `${registry.replace(/\/+$/, "")}/${PACKAGE_NAME.replace("/", "%2f")}/${distTagOf(VERSION)}`;
 }
 
 interface Assignment {
@@ -66,7 +68,8 @@ function assignment(file: string): Assignment | undefined {
 
 export function takeReleaseNotice(home: string, running: string, bot: string, now: number): boolean {
   const file = join(home, "release-notice.json");
-  const last = assignment(file);
+  const given = assignment(file);
+  const last = given && distTagOf(given.running) === distTagOf(running) ? given : undefined;
   if (last?.running === running) return last.bot === bot;
   if (last && (!isNewer(running, last.running) || now - last.at < NOTICE_GAP_MS)) return false;
   writeState(file, { running, bot, at: now } satisfies Assignment);
@@ -114,7 +117,7 @@ export class ReleaseWatch {
   }
 
   async #check(): Promise<void> {
-    const url = latestUrl();
+    const url = newestUrl();
     try {
       const response = await request(url, { headers: { accept: "application/json" }, signal: within(ANSWER_WAIT_MS) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);

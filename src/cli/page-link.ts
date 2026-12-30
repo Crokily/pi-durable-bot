@@ -3,9 +3,10 @@ import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Console, Effect } from "effect";
+import { Prompt } from "effect/cli";
 import { POTS_HOME } from "../core/home.ts";
-import { type Download, downloaded } from "../pages/cloudflared.ts";
-import { openBrowser } from "./ai.ts";
+import { type Download, downloaded } from "../core/download.ts";
+import { confirmWords, openBrowser } from "./ai.ts";
 import { gatewayCall } from "./control.ts";
 import { words } from "./words.ts";
 
@@ -47,6 +48,14 @@ export const onceDownloaded = <A extends { ok: boolean; code?: string }>(askForL
       const download = addresses.ok ? (addresses.result as { download?: Download }).download : undefined;
       if (download) yield* Console.log(words().tunnelDownloading(downloaded(download)));
     }
+  });
+
+export const offerLan = (lan: string | undefined, error: string) =>
+  Effect.gen(function* () {
+    if (!lan || process.stdin.isTTY !== true) return undefined;
+    const w = words();
+    yield* Console.log(w.linkFailed(error));
+    return yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false, ...confirmWords(w) }));
   });
 
 const UPPER_HALF_BLOCK = "\u2580";

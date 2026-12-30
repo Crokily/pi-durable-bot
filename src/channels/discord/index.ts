@@ -195,6 +195,7 @@ export class DiscordChannel implements ChannelAdapter {
   readonly #api: string;
   #client?: Client;
   #requests?: REST;
+  #postingRest?: REST;
   #typingRest?: REST;
   #sink?: ChannelSink;
   #botUserId?: string;
@@ -273,6 +274,7 @@ export class DiscordChannel implements ChannelAdapter {
     this.#client = client;
     this.#sink = sink;
     this.#requests = new REST({ api: this.#api, makeRequest: watchedRequest, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(token);
+    this.#postingRest = new REST({ api: this.#api, retries: 0, makeRequest: watchedRequest, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(token);
     this.#typingRest = new REST({ api: this.#api, retries: 0, rejectOnRateLimit: () => true, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(token);
     try {
       await client.login(token);
@@ -1125,9 +1127,19 @@ export class DiscordChannel implements ChannelAdapter {
       result = await this.#rest.request({ ...request, ...(query.size ? { query } : {}) });
     } else {
       const files = typeof file === "string" ? [{ name: basename(file), data: await readFile(expandHome(file)) }] : undefined;
-      const posted = verb === "POST" ? /^\/channels\/(\d+)\/messages$/.exec(request.fullRoute)?.[1] : undefined;
-      if (posted) await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
-      result = await this.#rest.request({ ...request, body, ...(files ? { files } : {}) });
+      const posts = verb === "POST" ? POSTS.exec(request.fullRoute) : null;
+      const posted = posts?.[1];
+      const asked = { ...request, body, ...(files ? { files } : {}) };
+      if (!posts) result = await this.#rest.request(asked);
+      else {
+        const rest = this.#postingRest;
+        if (!rest) throw new NotSent(`channel ${this.id} is not started`);
+        if (posted) await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
+        const tries = { mayHaveGone: false };
+        result = await posting.run(tries, () => explained(rest.request(asked))).catch((error: unknown) => {
+          throw (tries.mayHaveGone ? Unclear : NotSent).from(error);
+        });
+      }
     }
     return result instanceof ArrayBuffer ? null : result;
   }
@@ -1185,6 +1197,13 @@ function discordError(error: unknown): Error {
 }
 
 const posting = new AsyncLocalStorage<{ mayHaveGone: boolean }>();
+
+/**
+ * The routes that post a message or start a thread: https://docs.discord.com/developers/resources/message#create-message
+ * https://docs.discord.com/developers/resources/channel#start-thread-without-message https://docs.discord.com/developers/resources/channel#start-thread-in-forum-or-media-channel
+ * https://docs.discord.com/developers/resources/webhook#execute-webhook
+ */
+const POSTS = /^\/(?:channels\/(\d+)\/messages|channels\/\d+\/threads|webhooks\/\d+\/[^/]+(?:\/slack|\/github)?)$/;
 
 /** @discordjs/rest tries again after a timeout, a reset connection or a 5xx, and throws only the last failure: https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/handlers/Shared.ts */
 const watchedRequest: typeof DefaultRestOptions.makeRequest = async (url, init) => {

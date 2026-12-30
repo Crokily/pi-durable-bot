@@ -11,7 +11,7 @@ import { unified } from "unified";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, type SlackRequests } from "../src/channels/slack/index.ts";
 import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.ts";
-import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FormOpening, type Happening, NotSent } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FormOpening, type Happening, MAY_HAVE_BEEN_SENT, NotSent } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 import { trackPresses } from "./support/buttons.ts";
 import { WAIT_MS } from "./support/limits.ts";
@@ -1290,6 +1290,41 @@ describe("sending", () => {
     await expect(channel.call("pins.list", { channel: GENERAL.id })).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(fake.called("pins.list").length).toBeGreaterThan(1);
+  });
+
+  it("posts a message from call once when Slack may have taken it, says that it may have gone through, and tries it again after a rate limit", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    const posted = async () => ((await channel.call("conversations.history", { channel: GENERAL.id })) as { messages: SlackMessage[] }).messages.map((message) => message.text).reverse();
+    for (const failure of ["taken", "dropped", 503] as const) {
+      fake.fail("chat.postMessage", failure, 1);
+      await expect(channel.call("chat.postMessage", { channel: GENERAL.id, text: `hello ${failure}` })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+    }
+    expect(fake.called("chat.postMessage")).toHaveLength(3);
+    expect(await posted()).toEqual(["hello taken", "hello dropped"]);
+    fake.fail("chat.postMessage", 429, 1, 0);
+    expect(await channel.call("chat.postMessage", { channel: GENERAL.id, text: "hello after the limit" })).toMatchObject({ ok: true });
+    expect(fake.called("chat.postMessage")).toHaveLength(5);
+    expect(await posted()).toEqual(["hello taken", "hello dropped", "hello after the limit"]);
+    for (const method of ["chat.postEphemeral", "chat.scheduleMessage"]) {
+      fake.fail(method, "dropped", 1);
+      await expect(channel.call(method, { channel: GENERAL.id, user: "U0ALICE", text: "hello", post_at: 2_000_000_000 })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+      expect(fake.called(method)).toHaveLength(1);
+    }
+  });
+
+  it("uploads a file from call again after a failure before Slack posts it, and posts it once when Slack may have taken the post", async () => {
+    const { fake, channel, dir } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    writeFileSync(join(dir, "report.txt"), "all green");
+    const upload = { channel_id: GENERAL.id, file: join(dir, "report.txt"), filename: "report.txt" };
+    for (const step of ["files.getUploadURLExternal", "upload"]) {
+      fake.fail(step, 502, 1);
+      expect(await channel.call("files.uploadV2", upload)).toMatchObject({ ok: true });
+    }
+    expect(fake.called("files.getUploadURLExternal")).toHaveLength(3);
+    expect(fake.called("files.completeUploadExternal")).toHaveLength(2);
+    fake.fail("files.completeUploadExternal", "dropped", 1);
+    await expect(channel.call("files.uploadV2", upload)).rejects.toThrow(MAY_HAVE_BEEN_SENT);
+    expect(fake.called("files.completeUploadExternal")).toHaveLength(3);
   });
 
   it("posts a send once when Slack took it but its answer was lost, and again when Slack did not take it", async () => {

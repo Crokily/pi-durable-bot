@@ -235,7 +235,9 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     const english = await http("GET", path, { headers: { "accept-language": "zh-CN", cookie: "pots_lang=en" } });
     expect([english.status, english.body.includes("Handed back to Coworker")]).toEqual([410, true]);
     const portuguese = await http("GET", path, { headers: { "accept-language": "zh-CN", cookie: "pots_lang=pt" } });
-    expect([portuguese.status, portuguese.body.includes("已交还给 Coworker")]).toEqual([410, true]);
+    expect([portuguese.status, portuguese.body.includes("Devolvido para Coworker")]).toEqual([410, true]);
+    const fromBrowser = await http("GET", path, { headers: { "accept-language": "pt-BR" } });
+    expect([fromBrowser.status, fromBrowser.body.includes('<html lang="pt-BR">'), fromBrowser.body.includes("Devolvido para Coworker")]).toEqual([410, true, true]);
     expect(await openSocket(path, cookie)).toBe(410);
   });
 

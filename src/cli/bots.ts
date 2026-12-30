@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { Console, Effect, Option, Schedule } from "effect";
+import { Console, Effect, Exit, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { DEFAULT_JUDGE, DEFAULT_MODEL, readDefinition } from "../bot/definition.ts";
 import { createBot as writeBot, firstWake, idFor, makerOf, type NewBot } from "../bot/new-bot.ts";
@@ -12,10 +12,18 @@ export const createBot = (bot: NewBot) =>
   Effect.try({ try: () => writeBot(bot), catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
 
 export const waitForBot = (id: string, service?: ServiceManager) =>
-  control(id, "GET", "/status").pipe(
-    Effect.retry({ schedule: Schedule.spaced("1 second") }),
-    Effect.timeout(GATEWAY_START_WAIT_MS),
-    Effect.mapError(() => userError(service?.whyNothingRuns?.(GATEWAY_START_WAIT_MS / 1000) ?? `${id} did not start within ${GATEWAY_START_WAIT_MS / 1000} seconds; see pots service logs`)),
+  Effect.gen(function* () {
+    for (;;) {
+      if (Exit.isSuccess(yield* Effect.exit(control(id, "GET", "/status")))) return;
+      const error = botError(id);
+      if (error.mark !== undefined) return yield* Effect.fail(userError(`${id} did not start: ${error.reason}`));
+      yield* Effect.sleep("1 second");
+    }
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: GATEWAY_START_WAIT_MS,
+      orElse: () => Effect.fail(userError(service?.whyNothingRuns?.(GATEWAY_START_WAIT_MS / 1000) ?? `${id} did not start within ${GATEWAY_START_WAIT_MS / 1000} seconds; see pots service logs`)),
+    }),
   );
 
 const create = Command.make(

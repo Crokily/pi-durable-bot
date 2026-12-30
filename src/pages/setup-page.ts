@@ -1,10 +1,9 @@
 import type { Language } from "../core/language.ts";
 import { setProxyCommand, shownProxy } from "../core/proxy.ts";
 import { desktopHeaders } from "./desktop-page.ts";
+import { escape, HTML_LANG } from "./html.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 
-export const escape = (text: string) =>
-  text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 export const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 
 export interface PageOptions {
@@ -63,7 +62,7 @@ export function shell(options: PageOptions, title: string, body: string, script?
   const noConnection = noConnectionNote(lang, page === "init" ? "pots init" : "pots login");
   const json = JSON.stringify({ lang, words, quickTunnel, lan, local, note, noConnection, ...facts }).replace(/</g, "\\u003c");
   return `<!doctype html>
-<html lang="${lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en"}">
+<html lang="${HTML_LANG[lang]}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">

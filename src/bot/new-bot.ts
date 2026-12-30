@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { terminalPerson } from "../channels/terminal/index.ts";
@@ -6,7 +6,7 @@ import { writeState } from "../core/env-file.ts";
 import { BOTS_DIR } from "../core/home.ts";
 import type { Language } from "../core/language.ts";
 import { lingerCommand } from "../core/linger.ts";
-import { BOT_ID, DEFAULT_JUDGE } from "./definition.ts";
+import { BOT_ID, botPaths, DEFAULT_JUDGE } from "./definition.ts";
 
 export interface NewBot {
   id: string;
@@ -22,6 +22,15 @@ const GREETING: Record<Language, { name: string; firstQuestion: string }> = {
   zh: { name: "Simplified Chinese", firstQuestion: "我们简单聊聊吧：你希望我帮你做些什么？" },
   pt: { name: "Brazilian Portuguese", firstQuestion: "Vamos conversar um pouco: o que você quer que eu faça por você?" },
 };
+
+const MAX_NAME = 80;
+
+export function nameProblem(name: string): string | undefined {
+  if (!name) return "Give it a name.";
+  if (name.length > MAX_NAME) return `The name is longer than ${MAX_NAME} characters.`;
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "The name must be on one line.";
+  return undefined;
+}
 
 export function idFor(name: string, botsDir: string = BOTS_DIR): string {
   const base = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "") || "bot";
@@ -131,13 +140,17 @@ export function withLogoutNote(firstWake: string, command = lingerCommand()): st
 
 export function createBot(bot: NewBot, botsDir: string = BOTS_DIR): string {
   if (!BOT_ID.test(bot.id)) throw new Error(`bad bot ID ${JSON.stringify(bot.id)}: use lowercase letters, digits, "_" and "-"`);
+  const name = bot.name.trim();
+  const problem = nameProblem(name);
+  if (problem) throw new Error(problem);
   const dir = join(botsDir, bot.id);
   if (existsSync(join(dir, "bot.json"))) throw new Error(`${dir} already has a bot.json`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  rmSync(botPaths(dir).definitionError, { force: true });
   writeFileSync(join(dir, "responsibilities.md"), bot.about ? `${bot.about}\n` : "");
   writeFileSync(join(dir, "notes.md"), "");
   if (bot.firstWake) writeFileSync(join(dir, "first-wake.md"), bot.firstWake);
-  const definition = { name: bot.name, model: bot.model, thinking: "medium", judge: bot.judge ?? DEFAULT_JUDGE, channels: [{ id: "terminal", type: "terminal" }] };
+  const definition = { name, model: bot.model, thinking: "medium", judge: bot.judge ?? DEFAULT_JUDGE, channels: [{ id: "terminal", type: "terminal" }] };
   writeState(join(dir, "bot.json"), definition, 2);
   return dir;
 }

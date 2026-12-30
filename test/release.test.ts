@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { isNewer, takeReleaseNotice } from "../src/core/release.ts";
-import { VERSION } from "../src/core/version.ts";
+import { distTagOf, isNewer, takeReleaseNotice } from "../src/core/release.ts";
+import { changelogAt, VERSION } from "../src/core/version.ts";
 import { agentRequests, type FakeModel, isChild, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
 
@@ -55,6 +55,14 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     expect(isNewer("0.10.0-beta.10", "0.10.0-beta.9")).toBe(true);
     expect(isNewer("0.10.0-beta.1", "0.9.12")).toBe(true);
     expect(isNewer("not a version", "0.9.9")).toBe(false);
+  });
+
+  it("puts an experimental build between the stable version before it and the one after it, and follows npm's next on one", () => {
+    expect(isNewer("0.9.17-next.628.gea7cc93", "0.9.16")).toBe(true);
+    expect(isNewer("0.9.17", "0.9.17-next.628.gea7cc93")).toBe(true);
+    expect(isNewer("0.9.17-next.628.g0123456", "0.9.17-next.99.gfedcba9")).toBe(true);
+    expect([distTagOf("0.9.17-next.628.gea7cc93"), distTagOf("0.9.16"), distTagOf("0.9.15+trial.cb7364b")]).toEqual(["next", "latest", "latest"]);
+    expect(changelogAt("0.9.17-next.628.gea7cc93")).toBe("https://github.com/Crokily/pi-durable-bot/commits/ea7cc93");
   });
 
   it("puts a single notice in the wake of a DM, even across restarts and more releases, while status stays current", async () => {
@@ -242,6 +250,18 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
       expect(take("0.9.9", week, "b")).toBe(false);
       expect(take("1.0.1", week, "b")).toBe(true);
       expect(take("1.0.2", 2 * week - 1, "a")).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("offers again at once after a move from the experimental builds back to an older stable version, and the other way", () => {
+    const home = mkdtempSync(join(tmpdir(), "release-note-"));
+    const take = (running: string, at: number) => takeReleaseNotice(home, running, "a", at);
+    try {
+      expect(take("1.0.1-next.40.gabcdef0", 0)).toBe(true);
+      expect(take("1.0.0", 1)).toBe(true);
+      expect(take("1.0.1-next.41.gabcdef1", 2)).toBe(true);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

@@ -160,10 +160,10 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     useMeetScript();
     const channel = await open();
     await join_(channel);
-    await inPage(channel, `(async () => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); const wait = (ms) => new Promise((r) => setTimeout(r, ms)); await fake.caption(7, 2, "the plan costs twenty"); await wait(1000); fake.soundEnds = Date.now() + 250; o.stop(c.currentTime + 0.25); for (const end = Date.now() + 550; Date.now() < end; ); })(), 1`);
-    const at = (await until(() => said("the plan costs twenty"))).at - ((await inPage(channel, "fake.soundEnds")) as number);
-    expect(at).toBeGreaterThan(440);
-    expect(at).toBeLessThan(900);
+    await inPage(channel, `(async () => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); const wait = (ms) => new Promise((r) => setTimeout(r, ms)); await fake.caption(7, 2, "the plan costs twenty"); await wait(1000); fake.soundEnds = Date.now() + 250; o.stop(c.currentTime + 0.25); for (const end = Date.now() + 550; Date.now() < end; ); fake.freeAt = Date.now(); })(), 1`);
+    const heard = await until(() => said("the plan costs twenty"));
+    expect(heard.at - ((await inPage(channel, "fake.soundEnds")) as number)).toBeGreaterThan(440);
+    expect((heard.raw as { to: number }).to).toBeLessThan((await inPage(channel, "fake.freeAt")) as number);
   });
 
   test("a person whose tile the page folds away is still in the call, until the page counts one less", async () => {

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { type JudgeAnswer, type JudgeInput, type JudgeMessage, type JudgeThread, JudgeRefused } from "../src/core/judge.ts";
+import { type JudgeAnswer, type JudgeInput, type JudgeItem, type JudgeMessage, type JudgeThread, JudgeRefused } from "../src/core/judge.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { Attachments, FILE_WAIT_MS, MAX_FILE_BYTES } from "../src/gateway/files.ts";
@@ -1283,10 +1283,13 @@ describe("what the judge sees", () => {
           }
           yield* waker.add(yield* logHappening(said("r2", 5_100, "bob", "about B", inThread("B"))));
           yield* advance(3_000);
-          const [edit] = asked[0]!.events;
-          assert.ok(edit!.message, "the event's message is shown");
-          const shown = JSON.stringify(asked[0]!.placeView);
-          assert.include(shown, "Coworker, please check");
+          const { events, placeView, threadPane } = asked[0]!;
+          const text = (item: JudgeItem) => (item as JudgeMessage).text;
+          assert.deepStrictEqual(placeView.map(text), ["topic A", "topic B"]);
+          const replies = (placeView[0] as JudgeMessage).threadReplies?.map((each) => [(each as JudgeMessage).id, text(each)]);
+          assert.deepStrictEqual(replies, [[events[0]!.message, "Coworker, please check"]]);
+          assert.strictEqual(text(threadPane!.firstMessage), "topic B");
+          assert.deepStrictEqual(threadPane!.replies.map(text), ["about B"]);
         }),
       );
     });

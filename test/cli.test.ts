@@ -107,13 +107,12 @@ for (const socket of ${JSON.stringify([join(home, "gateway.sock"), botPaths(pal)
       writeFileSync(pid, `${process_.pid}\n`);
       const minuteAgo = new Date(Date.now() - 60_000);
       utimesSync(pid, minuteAgo, minuteAgo);
-      const started = Date.now();
       const result = await gateway.run(["init", "--link"], { env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" } });
       expect(result.stdout).toContain("The Pots service that runs is older than this pots command");
+      expect(result.stdout).not.toContain("The Pots service is starting.");
       expect(result.stderr).toContain("run pots service restart, then pots init again");
       expect(result.stderr).not.toContain("--yes");
       expect(result.status).toBe(1);
-      expect(Date.now() - started).toBeLessThan(20_000);
     } finally {
       process_.kill();
     }

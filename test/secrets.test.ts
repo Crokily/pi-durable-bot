@@ -101,17 +101,19 @@ describe("known secrets", () => {
     expect(secrets.mask(`a ${TOKEN}`)).toBe(`a ${MASK}`);
   });
 
-  it("stays cheap: 50 secrets over 50 KB of output", () => {
+  it("stays cheap with 50 secrets over 50 KB of output: it looks at the files once a second, not at each output", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const dir = folder();
     const lines = Array.from({ length: 50 }, (_, i) => `K${i}=secret-${i}-${"x".repeat(20 + i)}-${i * 7919}`);
     writeFileSync(join(dir, "many.env"), lines.join("\n"));
-    const secrets = new KnownSecrets(() => [dir]);
+    let looks = 0;
+    const secrets = new KnownSecrets(() => (looks++, [dir]));
     const text = "ordinary output line with words and numbers 12345\n".repeat(1_000);
-    secrets.mask(text);
-    const start = performance.now();
-    for (let i = 0; i < 100; i++) secrets.mask(text);
-    const each = (performance.now() - start) / 100;
-    expect(each).toBeLessThan(5);
+    for (let i = 0; i < 100; i++) expect(secrets.mask(text)).toBe(text);
+    expect(looks).toBe(1);
+    vi.setSystemTime(Date.now() + 1_100);
+    expect(secrets.mask(`${text}${lines[49]!.split("=")[1]}`)).toBe(`${text}${MASK}`);
+    expect(looks).toBe(2);
   });
 });
 

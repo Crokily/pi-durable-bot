@@ -135,13 +135,12 @@ describe("pots admin's requests", () => {
       const child = spawn(process.execPath, ["-e", ""]);
       child.on("exit", () => resolve(child.pid!));
     });
-    writeFileSync(join(dir, "old.json"), JSON.stringify({ argv: [process.execPath, "-e", "setTimeout(() => {}, 30_000)"], cwd: home, env: process.env, caller: gone }));
+    writeFileSync(join(dir, "old.json"), JSON.stringify({ argv: [process.execPath, "-e", "require('node:fs').writeFileSync('ran', ''); setTimeout(() => {}, 30_000)"], cwd: home, env: process.env, caller: gone }));
     writeFileSync(join(dir, "left.out"), "");
     utimesSync(join(dir, "left.out"), new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 2 * 86_400_000));
-    const started = Date.now();
     await serveRequests(home);
-    expect(Date.now() - started).toBeLessThan(10_000);
-    expect(existsSync(join(dir, "old.exit"))).toBe(true);
+    expect(existsSync(join(home, "ran"))).toBe(false);
+    expect(readFileSync(join(dir, "old.exit"), "utf8")).toBe("1");
     expect(existsSync(join(dir, "left.out"))).toBe(false);
   });
 

@@ -93,22 +93,9 @@ describe("signing in to a VNC server", () => {
   it("signs in with the 4096-bit group and generator 5 of recent macOS without holding the event loop", async () => {
     const mac = { user: "Ana Lima", password: "a long Mac password" };
     const server = await vnc({ version: "003.889", security: [SECURITY_ARD, SECURITY_VNC], ...mac, dhGroup: "modp16-g5" });
-    let last = performance.now();
-    let longest = 0;
-    const beat = setInterval(() => {
-      const now = performance.now();
-      longest = Math.max(longest, now - last);
-      last = now;
-    }, 5);
-    try {
-      const started = performance.now();
-      await readDesktopLayout({ port: server.port, user: mac.user, password: Buffer.from(mac.password), passwordFile: "vnc.env", requireApple: async () => {} });
-      expect(performance.now() - started).toBeLessThan(5_000);
-    } finally {
-      clearInterval(beat);
-    }
+    await readDesktopLayout({ port: server.port, user: mac.user, password: Buffer.from(mac.password), passwordFile: "vnc.env", requireApple: async () => {} });
     expect(server.connections.at(-1)).toMatchObject({ type: SECURITY_ARD, signedIn: true });
-    expect(longest).toBeLessThan(250);
+    expect(server.connections.at(-1)!.turnsBeforeAnswer).toBeGreaterThan(10);
   });
 
   it("says what is wrong, in words for the bot", async () => {

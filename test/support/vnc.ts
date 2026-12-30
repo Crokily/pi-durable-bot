@@ -32,6 +32,7 @@ export interface FakeConnection {
   shared?: boolean;
   type?: number;
   login?: { user?: string; password?: string };
+  turnsBeforeAnswer?: number;
   signedIn: boolean;
   encodings: number[];
   keys: { keysym: number; down: boolean }[];
@@ -173,7 +174,16 @@ export class FakeVnc {
         head.writeUInt16BE(generator, 0);
         head.writeUInt16BE(prime.length, 2);
         socket.write(Buffer.concat([head, prime, fixed(ours)]));
-        const answer = await read(128 + prime.length);
+        let answered = false;
+        let turns = 0;
+        const turn = () => {
+          if (answered) return;
+          turns++;
+          setImmediate(turn);
+        };
+        setImmediate(turn);
+        const answer = await read(128 + prime.length).finally(() => (answered = true));
+        connection.turnsBeforeAnswer = turns;
         const key = createHash("md5").update(fixed(await secretWith(answer.subarray(128)))).digest();
         const decipher = createDecipheriv("aes-128-ecb", key, null);
         decipher.setAutoPadding(false);

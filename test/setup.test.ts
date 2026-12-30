@@ -378,11 +378,9 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
     writeFileSync(join(pots, "gateway.pid"), `${gateway.pid}\n`);
     const run = init("--no-service");
     try {
-      await sleep(2_000);
+      await waitFor(() => run.screen.includes("The Pots service is starting."), { what: "pots init to wait for the gateway that runs" });
       await stop(gateway.pid!);
-      const gone = Date.now();
       await run.exited;
-      expect(Date.now() - gone).toBeLessThan(20_000);
       expect(run.screen).toContain("the Pots gateway that ran has stopped");
     } finally {
       run.child.kill();

@@ -127,8 +127,11 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 
 ## Releases
 
-1. Add the new version's section to [CHANGELOG.md](../CHANGELOG.md): `## 0.3.0 (2026-10-29)`, then what was added, changed and fixed, in words a user understands.
-2. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
-3. Push the commit and the tag: `git push origin main v0.3.0`.
+A release starts from a commit of main whose CI run after the merge passed: all tests and the real installs on the three systems. Main keeps taking pull requests while the release goes out.
 
-The tag starts `.github/workflows/release.yml`. It runs everything in CI at the tagged commit, and only when all of it passes, it builds and publishes that commit. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.
+1. Check out that commit: `git switch --detach <commit>`. `gh run list --workflow ci.yml --branch main --event push` shows main's runs. A merge whose run a newer merge took the place of has none: run everything on it with `mode=full` (above), from a branch at it.
+2. Add the new version's section to [CHANGELOG.md](../CHANGELOG.md): `## 0.3.0 (2026-10-29)`, then what was added, changed and fixed, in words a user understands. Commit it.
+3. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
+4. Merge the tag into main, and push both together: `git switch main && git pull --ff-only && git merge --no-edit v0.3.0 && git push --atomic origin main v0.3.0`. When main has not moved, the merge is a fast-forward. When main moved after the pull, nothing is pushed: pull and merge again.
+
+The tag starts `.github/workflows/release.yml`. It checks that the tagged commit changes only CHANGELOG.md and the version since a commit of main whose run passed all tests and real installs. Then it packs that commit, installs the package as a user gets it, and publishes it, without the tests again. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.

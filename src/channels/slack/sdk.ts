@@ -117,8 +117,11 @@ export function keepEmphasis(markdown: string): string {
 const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payload: { send_id: string } }>();
 const posting = new AsyncLocalStorage<{ left: boolean }>();
 
-/** Slack's methods that post a message; files.uploadV2 posts with files.completeUploadExternal, the last of its three requests: https://docs.slack.dev/reference/methods/files.completeUploadExternal */
-const POSTS = /\/(?:chat\.(?:postMessage|postEphemeral|scheduleMessage|meMessage|startStream)|files\.completeUploadExternal)$/;
+/**
+ * Slack's methods that post a message; files.uploadV2 posts with files.completeUploadExternal, the last of its three requests: https://docs.slack.dev/reference/methods/files.completeUploadExternal
+ * files.remote.share posts a remote file in channels: https://docs.slack.dev/reference/methods/files.remote.share
+ */
+const POSTS = /\/(?:chat\.(?:postMessage|postEphemeral|scheduleMessage|meMessage|startStream)|files\.(?:completeUploadExternal|remote\.share))$/;
 
 export const asPost = <T>(sent: { left: boolean }, work: () => Promise<T>): Promise<T> => posting.run(sent, work);
 

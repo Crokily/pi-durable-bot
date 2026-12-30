@@ -9,7 +9,7 @@ import type { Models } from "@earendil-works/pi-ai";
 import type { JsonObject, PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
+import { Agent, type Database, openDatabase, type StandIn, type Told } from "../agent/agent.ts";
 import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId, THINKING_LEVELS } from "../agent/children.ts";
@@ -21,7 +21,7 @@ import type { WindowsLock } from "../windows/lock.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { createJudge } from "../agent/judge.ts";
 import { Mcp, type Seen } from "../agent/mcp.ts";
-import { modelRef, piLoginHelpers } from "../agent/models.ts";
+import { modelRef, piLoginHelpers, within } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, outlivingCommand, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
@@ -49,7 +49,7 @@ import { BotPages, secretCrashTests } from "../pages/store.ts";
 import { vncPasswordPath } from "../pages/desktop.ts";
 import { decodeVncPasswordFile } from "../pages/rfb.ts";
 import { ControlServer } from "./control.ts";
-import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
+import { type BotDefinition, type BotPaths, botPaths, type FallbackModel } from "./definition.ts";
 import { withLogoutNote } from "./new-bot.ts";
 import { type RawStatus, statusFacts } from "./status-facts.ts";
 import { describeMachine } from "./machine.ts";
@@ -135,7 +135,55 @@ interface Typing {
 
 type HeldModel = HoldInfo & { why: string; children: string[] };
 
+type ActiveFallback = FallbackModel & Pick<StandIn, "why" | "since" | "limits">;
+
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
+
+const FALLBACK_CHECK_MS = 20_000;
+
+export async function availableModels(
+  models: Models,
+  provider: string,
+  wait = FALLBACK_CHECK_MS,
+): Promise<{ status: "ok"; ids: Set<string> } | { status: "timeout" | "failed" }> {
+  const signal = AbortSignal.timeout(wait);
+  const lookup = (async () => models.getAvailable(provider, { signal }))();
+  return within(lookup, wait)
+    .then((list) => (list === undefined ? ({ status: "timeout" } as const) : ({ status: "ok", ids: new Set(list.map((each) => each.id)) } as const)))
+    .catch(() => (signal.aborted ? ({ status: "timeout" } as const) : ({ status: "failed" } as const)));
+}
+
+function modelChain(definition: BotDefinition): FallbackModel[] {
+  const seen = new Set<string>([definition.model]);
+  const chain: FallbackModel[] = [{ model: definition.model, thinking: definition.thinking }];
+  for (const entry of definition.fallback ?? []) {
+    if (seen.has(entry.model)) continue;
+    seen.add(entry.model);
+    chain.push(entry);
+  }
+  return chain;
+}
+
+function skipReason(hold: HoldInfo): string {
+  if (hold.cause === "limit") return "usage limit reached";
+  if (hold.cause === "overloaded") return "provider overloaded";
+  if (hold.cause === "network") return "network error";
+  if (hold.cause === "slow") return "timed out";
+  return "held";
+}
+
+function fallbackWhy(skipped: readonly { model: string; why: string }[], primary: string): string {
+  const first = skipped.find((each) => each.model === primary)?.why ?? skipped[0]?.why ?? "usage limit reached";
+  const others = skipped.filter((each) => each.model !== primary);
+  if (others.length === 0) return first;
+  return `${first}; also skipped ${others.map((each) => `${each.model} (${each.why})`).join(", ")}`;
+}
+
+function standInOf(definition: BotDefinition, models: Models, kept: StandIn): ActiveFallback | undefined {
+  const entry = modelChain(definition).slice(1).find((each) => each.model === kept.model);
+  const { provider, modelId } = modelRef(kept.model);
+  return entry && kept.own === definition.model && models.getModel(provider, modelId) ? { ...entry, why: kept.why, since: kept.since, limits: kept.limits } : undefined;
+}
 
 export interface BotEnvironment {
   botsDir: string;
@@ -162,8 +210,8 @@ function callThinking(own: BotDefinition["thinking"], call: ChannelAdapter["live
   return asked && THINKING_LEVELS.indexOf(asked) < THINKING_LEVELS.indexOf(own) ? asked : own;
 }
 
-function liveModel(definition: BotDefinition): string {
-  return JSON.stringify([definition.model, definition.thinking]);
+function liveModel(model: string, thinking: BotDefinition["thinking"]): string {
+  return JSON.stringify([model, thinking]);
 }
 
 function liveChannel(channel: ChannelConfig, botName: string): string {
@@ -234,6 +282,12 @@ export class Bot implements WakeTarget {
   readonly #submissionPlaces = new Map<string, Address>();
   readonly #submissionAt = new Map<string, Address>();
   #lastError: { at: number; error: string; over?: number } | undefined;
+  #activeFallback: ActiveFallback | undefined;
+  readonly #unanswered = new Set<string>();
+  #choosingFor: readonly string[] | undefined;
+  #takenOver: { run: string; answers: readonly string[] } | undefined;
+  readonly #typingAtEnd = new Map<string, Typing>();
+  #switchQueue: Promise<void> = Promise.resolve();
   #mayCarryOn = false;
   #carriedOnAt = 0;
   #carryOnLater: NodeJS.Timeout | undefined;
@@ -266,12 +320,14 @@ export class Bot implements WakeTarget {
     left: string | undefined;
     versionChange: { from: string; key: string } | undefined;
     stoppedScopes: readonly string[] | undefined;
+    activeFallback: ActiveFallback | undefined;
   }) {
     this.id = init.id;
     this.paths = init.paths;
     this.#definition = init.definition;
+    this.#activeFallback = init.activeFallback;
     this.#live = {
-      model: liveModel(init.definition),
+      model: liveModel(this.#activeModel(), this.#activeThinking()),
       channels: new Map(init.definition.channels.map((channel) => [channel.id, liveChannel(channel, init.definition.name)])),
     };
     this.#wakeFrom = wakeFromSets(init.definition);
@@ -299,9 +355,9 @@ export class Bot implements WakeTarget {
       entry: () => this.#agent.cacheEntry(),
       busy: () => {
         if (this.#agent.runInputs !== undefined || this.#agent.retry !== undefined) return "run";
-        const { provider, modelId } = modelRef(this.#definition.model);
-        const held =
-          this.#mayCarryOn || heldModel(this.#env.availability, this.#definition.model) !== undefined || this.#env.availability?.waitFor(provider, modelId) !== undefined;
+        const active = this.#activeModel();
+        const { provider, modelId } = modelRef(active);
+        const held = this.#mayCarryOn || heldModel(this.#env.availability, active) !== undefined || this.#env.availability?.waitFor(provider, modelId) !== undefined;
         return held ? "held" : undefined;
       },
       lastWakeWasOurs: async () => {
@@ -319,24 +375,35 @@ export class Bot implements WakeTarget {
     });
     let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
-      if (!inputs) this.#touched.clear();
+      const ran = working.length > 0 && inputs?.[0] !== working[0] ? working : undefined;
+      if (ran && !inputs && this.#definition.fallback?.length) this.#choosingFor = this.#answers(ran);
+      if (!inputs && !this.#choosingFor) this.#touched.clear();
       if (!inputs) this.#idleCache.look();
       this.#print(inputs ? "agent working" : "agent idle", inputs ? { inputs } : {});
       this.#followRun(inputs);
-      const ran = working.length > 0 && inputs?.[0] !== working[0] ? working : undefined;
       working = inputs ?? [];
       if (!ran) return;
       const endedAt = Date.now();
       void this.#agent.runError(ran).then((error) => {
-        if (!error) {
-          if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
-          this.#mayCarryOn = false;
-          this.#carryOnAfter = false;
-          return;
-        }
-        this.#lastError = { at: endedAt, error };
-        this.#print("agent run failed", { error });
-        return this.#tellEnded(ran, error, endedAt);
+        if (!error) this.#chosen();
+        return this.#enqueue(async () => {
+          if (!error || !carriesOn(endedBy(error))) for (const submission of this.#answers(ran)) this.#typingAtEnd.delete(submission);
+          if (!error) {
+            if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
+            this.#mayCarryOn = false;
+            this.#carryOnAfter = false;
+            await this.#chooseModel();
+            return;
+          }
+          this.#lastError = { at: endedAt, error };
+          this.#print("agent run failed", { error });
+          try {
+            await this.#tellEndedNow(ran, error, endedAt);
+            await this.#takeOver();
+          } finally {
+            this.#chosen();
+          }
+        });
       });
     });
     this.#agent.onChildrenChange(() => {
@@ -383,16 +450,17 @@ export class Bot implements WakeTarget {
     await addMissingColumns(sql, ADDED_COLUMNS);
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
     const versionChange = shownVersion !== undefined && shownVersion !== VERSION ? { from: shownVersion, key: `${shownVersion} ${VERSION} ${Date.now()}` } : undefined;
-
+    const start: { fallback?: ActiveFallback | undefined } = {};
     let bot: Bot | undefined;
     const self = () => {
       if (!bot) throw new Error("the bot is still starting");
       return bot;
     };
     const current = () => (bot ? bot.#definition : definition);
+    const currentModel = () => (bot ? bot.#activeModel() : (start.fallback?.model ?? definition.model));
     const settings = () => current().settings;
-    const judge = createJudge(definition.judge, env.models, () => current().model);
-    const ownJudge = createJudge("main", env.models, () => current().model)!;
+    const judge = createJudge(definition.judge, env.models, currentModel);
+    const ownJudge = createJudge("main", env.models, currentModel)!;
     let startLists: Map<string, ReadonlySet<Address>> | undefined;
     const without = new Set<string>([...SCREEN_VARIABLES, "POTS_FROM", "POTS_CHILD"]);
     const shellEnv: Record<string, string> = {
@@ -429,7 +497,7 @@ export class Bot implements WakeTarget {
         return "id" in started ? { child: started.id } : "working" in started ? started : { error: started.refused };
       },
       childWorks: (routine) => self().#workingChildren().some((each) => each.routine === routine),
-      modelFails: async () => bot !== undefined && (heldModel(env.availability, bot.#definition.model) !== undefined || (bot.#agent.runInputs !== undefined && (await bot.#agent.failing()) !== undefined)),
+      modelFails: async () => bot !== undefined && (heldModel(env.availability, bot.#activeModel()) !== undefined || (bot.#agent.runInputs !== undefined && (await bot.#agent.failing()) !== undefined)),
       filesDir: paths.files,
       mask: (text) => secrets.mask(text),
       print,
@@ -494,13 +562,18 @@ export class Bot implements WakeTarget {
       },
     };
     const skills = { name: "skills", render: () => resources.skills() ?? NO_SKILLS };
-    const modelSection = {
+    const modelSection = (main: boolean) => ({
       name: "model",
       render: (input?: PromptInput) => {
-        const { provider, modelId } = input?.agent.model ?? modelRef(current().model);
-        return resources.model({ id: modelId, name: env.models.getModel(provider, modelId)?.name ?? modelId, provider });
+        const { provider, modelId } = input?.agent.model ?? modelRef(currentModel());
+        const base = resources.model({ id: modelId, name: env.models.getModel(provider, modelId)?.name ?? modelId, provider });
+        const fallback = main && bot ? bot.#activeFallback : undefined;
+        if (!fallback || `${provider}/${modelId}` !== fallback.model) return base;
+        const note = `You are using fallback model ${fallback.model} instead of ${current().model} (${fallback.why}).`;
+        if (!base) return note;
+        return base.endsWith("</model>") ? `${base.slice(0, -"</model>".length)}${note}\n</model>` : `${base}\n${note}`;
       },
-    };
+    });
     const mcp = await Mcp.open({
       cwd: paths.workspace,
       projectTrusted: () => resources.projectTrusted(),
@@ -527,10 +600,15 @@ export class Bot implements WakeTarget {
       secrets,
       models: env.models,
       ...(env.availability ? { availability: env.availability } : {}),
-      modelBack: (failing, now) => self().#modelBack(failing, now),
+      modelBack: (failing, now, switched) => self().#modelBack(failing, now, switched),
       ...(env.cacheWarming ? { cacheWarming: env.cacheWarming } : {}),
       model: definition.model,
       thinking: definition.thinking,
+      ownModel: () => current().model,
+      standIn: (kept) => {
+        start.fallback = standInOf(definition, env.models, kept);
+        return start.fallback && { model: start.fallback.model, thinking: start.fallback.thinking ?? definition.thinking };
+      },
       compaction: () => settings().compaction,
       workspace: paths.workspace,
       shellEnv,
@@ -557,7 +635,7 @@ export class Bot implements WakeTarget {
         projectContext,
         skills,
         codemodeSection,
-        modelSection,
+        modelSection(true),
         { name: "remembered", render: async () => (memoryOn() ? memorySection(facts(), await indexes()) : undefined), pin: true },
       ],
       children: {
@@ -569,7 +647,7 @@ export class Bot implements WakeTarget {
           projectContext,
           skills,
           codemodeSection,
-          modelSection,
+          modelSection(false),
           { name: "remembered", render: async () => (memoryOn() ? childMemorySection(facts(), await indexes()) : undefined), pin: true },
         ],
         place: () => (bot ? bot.#currentPlace() : undefined),
@@ -613,7 +691,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined, activeFallback: start.fallback });
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
@@ -651,6 +729,7 @@ export class Bot implements WakeTarget {
       bot.#submissionPlaces.set(row.submission, row.place);
       if (row.where) bot.#submissionAt.set(row.submission, row.where);
     }
+    await bot.#takeOver(agent.runInputs ?? (await agent.runFailure())?.inputs);
     await bot.#loadTyping();
     let adapters: ChannelAdapter[] = [];
     try {
@@ -660,28 +739,38 @@ export class Bot implements WakeTarget {
         unlinkSync(paths.firstWake);
       }
       await gateway.start(bot, adapters);
+      if (env.availability) {
+        bot.#unlisten.push(
+          env.availability.onWorks((provider, model, ended) => {
+            for (const each of bot!.#unanswered) if (answersFor(each, `${provider}/${model}`, ended)) bot!.#unanswered.delete(each);
+            void bot!.#enqueue(async () => {
+              const changed = ended.length > 0 && (await bot!.#chooseModel());
+              await bot!.#carryOn(changed ? undefined : provider, changed);
+            });
+            void bot!.#childrenBack(`${provider}/${model}`, ended);
+          }),
+          env.availability.onLoginsChanged(() => {
+            bot!.#watchAbove(true);
+            void bot!.#enqueue(async () => {
+              await bot!.#carryOn(undefined, await bot!.#chooseModel());
+            });
+            watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#activeModel()), bot!.#activeModel());
+          }),
+          env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
+        );
+        bot.#watchAbove();
+      }
       await agent.resume();
       bot.#restoreTyping();
       if (agent.retry) bot.#tellStuck();
       const failure = await agent.runFailure();
       if (failure?.reason === "model_error" && !agent.runInputs && (await agent.owesAnswer())) {
         bot.#lastError = { at: failure.endedAt ?? Date.now(), error: failure.detail ?? "the model request failed" };
-        await bot.#tellEnded(failure.inputs, failure.detail ?? "", bot.#lastError.at);
+        await bot.#enqueue(() => bot!.#tellEndedNow(failure.inputs, failure.detail ?? "", bot!.#lastError!.at));
       }
       if (env.availability) {
-        bot.#unlisten.push(
-          env.availability.onWorks((provider, model, ended) => {
-            void bot!.#carryOn(provider);
-            void bot!.#childrenBack(`${provider}/${model}`, ended);
-          }),
-          env.availability.onLoginsChanged(() => {
-            void bot!.#carryOn();
-            watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#definition.model), bot!.#definition.model);
-          }),
-          env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
-        );
-        if (bot.#mayCarryOn) void bot.#carryOn();
-        watchChildren(env.availability, stoppedChildren(agent.children, definition.model), definition.model);
+        if (bot.#mayCarryOn) void bot!.#enqueue(() => bot!.#carryOn());
+        watchChildren(env.availability, stoppedChildren(agent.children, bot.#activeModel()), bot.#activeModel());
       }
       await timers.start();
       statusOf.read = () => bot!.#status();
@@ -727,19 +816,29 @@ export class Bot implements WakeTarget {
     this.#print("bot stopped");
   }
 
-  async applyDefinition(next: BotDefinition): Promise<void> {
+  applyDefinition(next: BotDefinition): Promise<void> {
+    const applied = this.#switchQueue.then(() => this.#apply(next));
+    this.#switchQueue = applied.catch(() => {});
+    return applied;
+  }
+
+  async #apply(next: BotDefinition): Promise<void> {
     const before = this.#definition;
+    const beforeFallback = this.#activeFallback;
     for (const channel of next.channels) {
       const old = before.channels.find(({ id }) => id === channel.id);
       if (this.#mustMake(channel, next.name)) await validateChannel(channel);
       else if (!isDeepStrictEqual(old?.wakeFrom, channel.wakeFrom)) await validateWakeFrom(channel);
     }
+    const kept = beforeFallback && standInOf(next, this.#env.models, { ...beforeFallback, own: before.model });
+    this.#activeFallback = kept;
     try {
-      await this.#configureModel(next);
+      await this.#configureModel(kept?.model ?? next.model, kept?.thinking ?? next.thinking);
       this.#wakeFrom = wakeFromSets(next);
       await this.#configureChannels(next);
     } catch (error) {
       this.#wakeFrom = wakeFromSets(before);
+      this.#activeFallback = beforeFallback;
       const restoreErrors = await this.#restoreDefinition(before);
       if (restoreErrors.length) {
         const detail = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
@@ -748,16 +847,21 @@ export class Bot implements WakeTarget {
       throw error;
     }
     this.#definition = next;
-    if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#definition.model);
-    if (before.model !== next.model) void this.#carryOn();
+    if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#activeModel());
+    if (before.model !== next.model || !isDeepStrictEqual(before.fallback, next.fallback)) {
+      void this.#enqueue(async () => {
+        const changed = await this.#chooseModel();
+        await this.#carryOn(undefined, changed);
+      });
+    }
     this.#print("definition applied", { name: next.name, model: next.model, judge: next.judge, channels: next.channels.map((channel) => channel.id) });
   }
 
-  async #configureModel(definition: BotDefinition): Promise<void> {
-    const next = liveModel(definition);
+  async #configureModel(model: string, thinking: BotDefinition["thinking"]): Promise<void> {
+    const next = liveModel(model, thinking);
     if (this.#live.model === next) return;
     this.#live.model = undefined;
-    await this.#agent.configure(definition.model, definition.thinking);
+    await this.#agent.configure(model, thinking, this.#standIn());
     this.#live.model = next;
     this.#idleCache.look();
   }
@@ -794,7 +898,7 @@ export class Bot implements WakeTarget {
 
   async #restoreDefinition(definition: BotDefinition): Promise<unknown[]> {
     const errors: unknown[] = [];
-    await this.#configureModel(definition).catch((error) => errors.push(error));
+    await this.#configureModel(this.#activeModel(), this.#activeThinking()).catch((error) => errors.push(error));
     await this.#configureChannels(definition, errors);
     return errors;
   }
@@ -857,10 +961,38 @@ export class Bot implements WakeTarget {
   isWorkingOn(place: Address, within: readonly Address[] = []): boolean {
     const here = [place, ...within];
     if (this.#workingChildren(here).length > 0) return true;
-    const inputs = this.#agent.runInputs;
-    if (!inputs) return false;
+    if (!this.#agent.runInputs && !this.#choosingFor) return false;
     if (this.#touched.has(place)) return true;
-    return inputs.some((submission) => here.some((address) => address === this.#submissionPlaces.get(submission)));
+    return this.#answers().some((submission) => here.some((address) => address === this.#submissionPlaces.get(submission)));
+  }
+
+  #chosen(): void {
+    this.#choosingFor = undefined;
+    if (!this.#agent.runInputs) this.#touched.clear();
+    this.#followRun(this.#agent.runInputs);
+  }
+
+  #answers(inputs: readonly string[] = this.#agent.runInputs ?? []): readonly string[] {
+    const takenOver = inputs.length > 0 && inputs[0] === this.#takenOver?.run ? this.#takenOver.answers : [];
+    return [...new Set([...(this.#choosingFor ?? []), ...takenOver, ...inputs])];
+  }
+
+  async #takeOver(inputs = this.#agent.runInputs): Promise<void> {
+    const run = inputs?.[0];
+    if (run === undefined) return;
+    const rows = await this.#sql.all<{ submission: string }>(
+      "SELECT submission FROM bot_wakes WHERE submission IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
+      JSON.stringify(await this.#agent.openWakes()),
+    );
+    this.#takenOver = { run, answers: rows.map((row) => row.submission) };
+    for (const submission of this.#answers()) {
+      const typing = this.#typingAtEnd.get(submission);
+      if (!typing) continue;
+      this.#typingAtEnd.delete(submission);
+      this.#ended.delete(submission);
+      await this.#wantTyping(submission, typing.place, typing.at, typing.eventAt, { now: true, ...(typing.child === undefined ? {} : { child: typing.child }) });
+    }
+    this.#followRun(this.#agent.runInputs);
   }
 
   #workingChildren(here?: readonly Address[]) {
@@ -868,16 +1000,16 @@ export class Bot implements WakeTarget {
   }
 
   #currentAt(place: Address): Address | undefined {
-    const submission = (this.#agent.runInputs ?? []).findLast((each) => this.#submissionPlaces.get(each) === place && this.#submissionAt.has(each));
+    const submission = this.#answers().findLast((each) => this.#submissionPlaces.get(each) === place && this.#submissionAt.has(each));
     return submission === undefined ? undefined : this.#submissionAt.get(submission);
   }
 
   #runPlaces(): Address[] {
-    return [...new Set((this.#agent.runInputs ?? []).flatMap((submission) => this.#submissionPlaces.get(submission) ?? []))];
+    return [...new Set(this.#answers().flatMap((submission) => this.#submissionPlaces.get(submission) ?? []))];
   }
 
   #currentPlace(): Address | undefined {
-    const places = new Set((this.#agent.runInputs ?? []).map((submission) => this.#submissionPlaces.get(submission)).filter((place) => place !== undefined));
+    const places = new Set(this.#answers().map((submission) => this.#submissionPlaces.get(submission)).filter((place) => place !== undefined));
     return places.size === 1 ? [...places][0] : undefined;
   }
 
@@ -892,8 +1024,13 @@ export class Bot implements WakeTarget {
     const at = channel?.working?.on === "message" ? (about?.message ?? about?.thread) : (about?.thread ?? about?.message);
     const wrote = wake.events.some((e) => e.kind === "message" && !e.deleted);
     const dm = wake.place.kind === "dm" && wrote;
-    const { provider, modelId } = modelRef(this.#definition.model);
-    if (wrote) this.#env.availability?.allowTry(provider, modelId);
+    if (wrote && this.#env.availability) {
+      const active = this.#activeModel();
+      const others = heldModel(this.#env.availability, active) ? modelChain(this.#definition).flatMap(({ model }) => (model === active ? [] : [model])) : this.#above();
+      const { provider, modelId } = modelRef(active);
+      this.#env.availability.allowTry(provider, modelId);
+      for (const each of others.map(modelRef)) this.#env.availability.ask(each.provider, each.modelId);
+    }
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true, dm });
     if (event) {
       await this.#sql
@@ -968,7 +1105,7 @@ export class Bot implements WakeTarget {
   ): Promise<Delivered> {
     const again = await this.#agent.submitted(id);
     const channel = place === undefined ? undefined : this.#gateway.channels.find((each) => each.owns(place));
-    await this.#configureModel({ ...this.#definition, thinking: callThinking(this.#definition.thinking, channel?.live) });
+    await this.#configureModel(this.#activeModel(), callThinking(this.#activeThinking(), channel?.live));
     const down = this.#gateway.downChannels.filter((channel) => channel.reason !== undefined && channel.id !== more.told);
     if (down.length > 0) text = `${text}\n${renderDisconnected(down)}`;
     const notes = again ? [] : this.#notes.splice(0);
@@ -1038,7 +1175,7 @@ export class Bot implements WakeTarget {
     if (submissions.length === 0) return new Map();
     const rows = await this.#sql.all<{ place: string; answering: string | null }>(
       "SELECT place, at_address AS answering FROM bot_wakes WHERE waited = 1 AND place IS NOT NULL AND submission IN (SELECT value FROM json_each(?)) ORDER BY at",
-      JSON.stringify(submissions),
+      JSON.stringify(this.#answers(submissions)),
     );
     const places = new Map<Address, Address | undefined>();
     for (const row of rows) places.set(row.place, row.answering ?? places.get(row.place));
@@ -1049,8 +1186,104 @@ export class Bot implements WakeTarget {
     this.#stuckLook = this.#stuckLook.then(() => this.#stuck()).catch((error: unknown) => this.#print("could not tell that the model cannot answer", { error: String(error) }));
   }
 
+  #activeModel(): string {
+    return this.#activeFallback?.model ?? this.#definition.model;
+  }
+
+  #activeThinking(): BotDefinition["thinking"] {
+    return this.#activeFallback?.thinking ?? this.#definition.thinking;
+  }
+
+  #standIn(): StandIn | undefined {
+    if (!this.#activeFallback) return undefined;
+    const { model, why, since, limits } = this.#activeFallback;
+    return { model, own: this.#definition.model, why, since, limits };
+  }
+
+  #above(): string[] {
+    const models = modelChain(this.#definition).map(({ model }) => model);
+    return models.slice(0, models.indexOf(this.#activeModel()));
+  }
+
+  #watchAbove(newLogin = false): void {
+    this.#unanswered.clear();
+    if (!this.#activeFallback) return;
+    const { why, limits } = this.#activeFallback;
+    for (const model of this.#above()) {
+      const limit = limits[model];
+      if (!limit) continue;
+      const { since, until, checksEnd } = limit;
+      const { provider, modelId } = modelRef(model);
+      this.#unanswered.add(model);
+      this.#env.availability?.watch(provider, modelId, { cause: "limit", error: why, since, checksEnd, ...(until === undefined || newLogin ? {} : { until }) });
+    }
+  }
+
+  #holdOf(model: string): HoldInfo | undefined {
+    const hold = heldModel(this.#env.availability, model);
+    return hold ?? (this.#unanswered.has(model) ? this.#env.availability?.holds().find((each) => each.model === model) : undefined);
+  }
+
+  #enqueue(work: () => Promise<void>): Promise<void> {
+    const next = this.#switchQueue.then(work).catch((error: unknown) => this.#print("fallback check failed", { error: String(error) }));
+    this.#switchQueue = next;
+    return next;
+  }
+
+  async #chooseModel(atLimit = false): Promise<boolean> {
+    const active = this.#activeModel();
+    const limited = atLimit || heldModel(this.#env.availability, active)?.cause === "limit";
+    const skipped: { model: string; why: string }[] = [];
+    const lookups = new Map<string, ReturnType<typeof availableModels>>();
+    for (const entry of modelChain(this.#definition)) {
+      if (entry.model === active && !limited) return false;
+      const why = entry.model === active ? "usage limit reached" : await this.#cannotTake(entry.model, lookups);
+      if (why !== undefined) {
+        skipped.push({ model: entry.model, why });
+        continue;
+      }
+      if (!atLimit && this.#agent.runInputs !== undefined) return false;
+      await this.#switchModel(entry, fallbackWhy(skipped, this.#definition.model));
+      return true;
+    }
+    return false;
+  }
+
+  async #cannotTake(model: string, lookups: Map<string, ReturnType<typeof availableModels>>): Promise<string | undefined> {
+    const hold = heldModel(this.#env.availability, model);
+    if (hold) return skipReason(hold);
+    if (this.#unanswered.has(model)) return "usage limit reached";
+    const { provider, modelId } = modelRef(model);
+    if (!this.#env.models.getModel(provider, modelId)) return "unknown model";
+    const lookup = lookups.get(provider) ?? availableModels(this.#env.models, provider);
+    lookups.set(provider, lookup);
+    const available = await lookup;
+    if (available.status !== "ok") return available.status === "timeout" ? "availability check timed out" : "availability check failed";
+    if (!available.ids.has(modelId)) return "not signed in";
+    return (await this.#agent.contextUsed()) < this.#agent.compactAt(model) ? undefined : "context too large";
+  }
+
+  async #switchModel(entry: FallbackModel, why: string): Promise<void> {
+    const before = this.#activeFallback;
+    const from = this.#activeModel();
+    const primary = entry.model === this.#definition.model;
+    const limits: StandIn["limits"] = {};
+    this.#activeFallback = primary ? undefined : { ...entry, why, since: Date.now(), limits };
+    for (const model of this.#above()) {
+      const hold = this.#holdOf(model);
+      if (hold) limits[model] = { since: hold.since, checksEnd: hold.checksEnd, ...(hold.until === undefined ? {} : { until: hold.until }) };
+    }
+    try {
+      await this.#configureModel(this.#activeModel(), this.#activeThinking());
+    } catch (error) {
+      this.#activeFallback = before;
+      throw error;
+    }
+    this.#print(primary ? "returned to primary model" : "switched to fallback model", { from, to: entry.model, ...(primary ? {} : { why }) });
+  }
+
   async #stuck(): Promise<void> {
-    if (!this.#agent.retry || heldModel(this.#env.availability, this.#definition.model)) return;
+    if (!this.#agent.retry || heldModel(this.#env.availability, this.#activeModel())) return;
     const failing = await this.#agent.failing();
     if (!failing) return;
     const now = Date.now();
@@ -1065,29 +1298,53 @@ export class Bot implements WakeTarget {
     }
   }
 
-  async #tellEnded(inputs: readonly string[], error: string, endedAt: number): Promise<void> {
+  async #tellEndedNow(inputs: readonly string[], error: string, endedAt: number): Promise<void> {
     const ended = endedBy(error);
+    const failedModel = stopOf(error)?.model ?? ((await this.#agent.failing().catch(() => undefined)) ? this.#activeModel() : undefined);
+    const changed = await this.#chooseModel(ended === "noUsage" && failedModel === this.#activeModel());
+    const active = this.#activeModel();
+    if (carriesOn(ended) && active !== failedModel && !heldModel(this.#env.availability, active)) {
+      if (!changed) {
+        this.#live.model = undefined;
+        await this.#configureModel(active, this.#activeThinking());
+      }
+      this.#mayCarryOn = true;
+      this.#carryOnAfter = false;
+      return this.#carryOn(undefined, true);
+    }
     const again = this.#carryOnAfter;
     this.#carryOnAfter = false;
     if (carriesOn(ended)) {
       this.#mayCarryOn = true;
-      if (again) void this.#carryOn();
+      if (again) await this.#carryOn();
     }
     const lines = this.#lines();
-    const hold = heldModel(this.#env.availability, this.#definition.model);
     let text: string = lines[ended];
     if (ended === "stopped" || ended === "noUsage") {
       const cause = stopOf(error)?.cause ?? (await this.#agent.failing().catch(() => undefined))?.cause ?? "other";
-      text = hold?.unchecked ? lines.unchecked : endedLine(lines, ended, cause, namedWait(error) ?? hold?.until);
+      const waits = (ended === "noUsage" ? modelChain(this.#definition).map(({ model }) => model) : [active]).flatMap((model): { until?: number | undefined; unchecked: boolean }[] => {
+        const hold = this.#holdOf(model);
+        if (model === active) return [{ until: namedWait(error) ?? hold?.until, unchecked: hold?.unchecked === true }];
+        return hold ? [hold] : [];
+      });
+      const checked = waits.filter((each) => !each.unchecked);
+      const until = checked.every((each) => each.until !== undefined) ? Math.min(...checked.map((each) => each.until!)) : undefined;
+      text = checked.length === 0 ? lines.unchecked : endedLine(lines, ended, cause, until);
     }
     for (const [place, answering] of await this.#waitedPlaces(inputs)) {
-      this.#postLine({ sendId: `ended:${inputs[0]}:${place}`, place, text, answering, since: endedAt }, inputs);
+      this.#postLine({ sendId: `ended:${inputs[0]}:${place}`, place, text, answering, since: endedAt }, this.#answers(inputs));
     }
   }
 
+  #awaited(): HoldInfo[] {
+    const active = heldModel(this.#env.availability, this.#activeModel());
+    if (active?.cause !== "limit") return active ? [active] : [];
+    return modelChain(this.#definition).flatMap(({ model }) => this.#holdOf(model) ?? []);
+  }
+
   async #tellUnchecked(): Promise<void> {
-    const hold = heldModel(this.#env.availability, this.#definition.model);
-    if (!hold?.unchecked || !this.#mayCarryOn || this.#agent.runInputs) return;
+    const hold = heldModel(this.#env.availability, this.#activeModel());
+    if (!hold || this.#awaited().some((each) => !each.unchecked) || !this.#mayCarryOn || this.#agent.runInputs) return;
     try {
       const rows = await this.#sql.all<{ place: string; answering: string | null; since: number }>(
         `SELECT to_address AS place, answering, coalesce(sent_at, created_at) AS since FROM gw_outbox
@@ -1109,38 +1366,43 @@ export class Bot implements WakeTarget {
     });
   }
 
-  async #carryOn(provider?: string): Promise<void> {
-    if (provider !== undefined && provider !== modelRef(this.#definition.model).provider) return;
+  async #carryOn(provider?: string, immediate = false): Promise<void> {
+    const active = this.#activeModel();
+    if (provider !== undefined && provider !== modelRef(active).provider) return;
     if (this.#agent.runInputs) {
       this.#carryOnAfter = true;
       return;
     }
-    if (!this.#mayCarryOn || heldModel(this.#env.availability, this.#definition.model)) return;
-    const wait = this.#carriedOnAt + MAX_GAP_MS - Date.now();
-    if (wait > 0) {
-      this.#carryOnLater ??= setTimeout(() => {
-        this.#carryOnLater = undefined;
-        void this.#carryOn();
-      }, wait);
-      this.#carryOnLater.unref();
-      return;
+    if (!this.#mayCarryOn || heldModel(this.#env.availability, active)) return;
+    if (!immediate) {
+      const wait = this.#carriedOnAt + MAX_GAP_MS - Date.now();
+      if (wait > 0) {
+        this.#carryOnLater ??= setTimeout(() => {
+          this.#carryOnLater = undefined;
+          void this.#enqueue(() => this.#carryOn());
+        }, wait);
+        this.#carryOnLater.unref();
+        return;
+      }
+      this.#carriedOnAt = Date.now();
     }
-    this.#carriedOnAt = Date.now();
     try {
       const failure = await this.#agent.runFailure();
       if (failure?.reason !== "model_error" || !carriesOn(endedBy(failure.detail ?? "")) || !(await this.#agent.owesAnswer())) {
         this.#mayCarryOn = false;
         return;
       }
-      if (await this.#agent.carryOn(`carry-on:${failure.task}`)) this.#print("carrying on where the run stopped", { ...(provider ? { provider } : { logins: "changed" }) });
+      if (!(await this.#agent.carryOn(`carry-on:${failure.task}`))) return;
+      await this.#takeOver();
+      this.#print("carrying on where the run stopped", { ...(provider ? { provider } : { model: active }) });
     } catch (error) {
       this.#print("could not carry on where the run stopped", { error: String(error) });
     }
   }
 
   async #childrenBack(answered: string, ended: readonly string[]): Promise<void> {
-    const candidates = stoppedChildren(this.#agent.children, this.#definition.model).filter(
-      ({ model }) => !heldModel(this.#env.availability, model) && (model === answered || ended.some((key) => model === key || model.startsWith(`${key}/`))),
+    const candidates = stoppedChildren(this.#agent.children, this.#activeModel()).filter(
+      ({ model }) => !heldModel(this.#env.availability, model) && answersFor(model, answered, ended),
     );
     if (candidates.length === 0) return;
     try {
@@ -1169,7 +1431,7 @@ export class Bot implements WakeTarget {
     return { waiting: { since: failing.since, cause: this.#lines()[failing.cause], ...(until === undefined ? {} : { until }), ...(next === undefined ? {} : { next }), error: failing.error } };
   }
 
-  async #modelBack(failing: Failing, now: number): Promise<{ text: string; dropped: () => void } | undefined> {
+  async #modelBack(failing: Failing, now: number, switched: boolean): Promise<{ text: string; dropped: () => void } | undefined> {
     const posted = await this.#sql.all<PostedLine>(
       `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
@@ -1177,9 +1439,10 @@ export class Bot implements WakeTarget {
     const children = await untold(
       this.#sql,
       this.#toldBack,
-      stoppedChildren(this.#agent.children, this.#definition.model).filter(({ model }) => !heldModel(this.#env.availability, model)),
+      stoppedChildren(this.#agent.children, this.#activeModel()).filter(({ model }) => !heldModel(this.#env.availability, model)),
     );
-    if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0 && children.length === 0) return undefined;
+    const unnoticed = switched || (now - failing.since < NOTICE_MS && failing.ended.length === 0);
+    if (unnoticed && posted.length === 0 && children.length === 0) return undefined;
     const told = children.map(toldKey);
     for (const each of told) this.#toldBack.add(each);
     const dropped = () => told.forEach((each) => this.#toldBack.delete(each));
@@ -1194,7 +1457,7 @@ export class Bot implements WakeTarget {
   async send(to: Address, text: string, sendId: string, trace?: TelemetrySpan) {
     if (LINE_ID.test(sendId)) throw new Error(`send ID ${JSON.stringify(sendId)}: IDs that start with stuck:, paused:, ended: or unchecked: are Pots' own lines`);
     const started = Date.now();
-    const sent = await this.#gateway.send(sendId, to, text, this.#agent.runInputs ?? [], trace);
+    const sent = await this.#gateway.send(sendId, to, text, this.#answers(), trace);
     this.#touch(sent.place);
     if (sent.place && !showsWork(this.#gateway, sent.place)) this.#answered(sent.place, (typing) => typing.wanted <= started);
     return sent;
@@ -1230,7 +1493,7 @@ export class Bot implements WakeTarget {
     const rows = await this.#sql.all<{ submission: string; place: string; at: string; wanted: number; since: number | null; event_at: number }>(
       "SELECT submission, place, at, wanted, since, event_at FROM bot_working ORDER BY wanted",
     );
-    const pending = await this.#agent.pending(rows.map((row) => row.submission));
+    const pending = new Set([...(await this.#agent.pending(rows.map((row) => row.submission))), ...this.#answers()]);
     for (const row of rows) {
       if (!pending.has(row.submission)) {
         await this.#sql.run("DELETE FROM bot_working WHERE submission = ?", row.submission);
@@ -1247,7 +1510,7 @@ export class Bot implements WakeTarget {
   }
 
   #restoreTyping(): void {
-    const running = new Set(this.#agent.runInputs ?? []);
+    const running = new Set(this.#answers());
     const places = new Set<Address>();
     for (const [submission, typing] of this.#typing) {
       if (!typing.shown && !running.has(submission)) continue;
@@ -1270,7 +1533,7 @@ export class Bot implements WakeTarget {
   }
 
   #showTyping(): void {
-    for (const submission of this.#agent.runInputs ?? []) {
+    for (const submission of this.#answers()) {
       const typing = this.#typing.get(submission);
       if (typing && !typing.shown) this.#startTyping(submission, typing);
     }
@@ -1298,14 +1561,16 @@ export class Bot implements WakeTarget {
   }
 
   #followRun(inputs: readonly string[] | undefined): void {
-    const ended = this.#typingRun.length > 0 && inputs?.[0] !== this.#typingRun[0] ? this.#typingRun : [];
-    this.#typingRun = inputs ?? [];
+    const run = this.#answers(inputs ?? []);
+    const ended = run[0] === this.#typingRun[0] ? [] : this.#typingRun.filter((submission) => !run.includes(submission));
+    this.#typingRun = run;
     const stopped = new Set<Address>();
     for (const submission of ended) {
       this.#ended.add(submission);
       const typing = this.#typing.get(submission);
       if (!typing) continue;
       this.#typing.delete(submission);
+      this.#typingAtEnd.set(submission, { ...typing });
       if (typing.shown) stopped.add(typing.place);
       this.#sql.run("DELETE FROM bot_working WHERE submission = ?", submission).catch(() => {});
     }
@@ -1480,16 +1745,19 @@ export class Bot implements WakeTarget {
   }
 
   async #status() {
+    const active = this.#activeModel();
+    const fallback = this.#activeFallback;
     return {
         id: this.id,
         version: VERSION,
         name: this.#definition.name,
-        model: this.#definition.model,
+        model: active,
+        ...(fallback ? { fallback: { primary: this.#definition.model, why: fallback.why, since: fallback.since } } : {}),
         judge: this.#definition.judge,
         busy: this.#agent.runInputs !== undefined,
         ...(this.#agent.runSince !== undefined ? { busySince: this.#agent.runSince } : {}),
         ...(this.#agent.runInputs ? await this.#waiting() : {}),
-        ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
+        ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, active)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
         ...(this.failure ? { failure: this.failure.message } : {}),
@@ -1540,6 +1808,10 @@ async function untold(sql: Database, told: Set<string>, children: readonly Stopp
     left.push(each);
   }
   return left;
+}
+
+function answersFor(model: string, answered: string, ended: readonly string[]): boolean {
+  return model === answered || ended.some((key) => model === key || model.startsWith(`${key}/`));
 }
 
 function heldModel(availability: Availability | undefined, model: string): HoldInfo | undefined {

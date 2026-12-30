@@ -1,10 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
@@ -776,6 +781,59 @@ describe("the page host", () => {
     const old = await at("");
     expect([old.status, await old.text()]).toEqual([404, "Not found."]);
     expect((await submit()).status).toBe(404);
+  });
+
+  describe("closes a page's file itself, and leaves none to garbage collection", () => {
+    // Node 24 warns when garbage collection closes a file, and Node 25 ends the process: https://nodejs.org/api/deprecations.html#DEP0137
+    const closedByGarbageCollection = async () => {
+      setFlagsFromString("--expose-gc");
+      const collect = runInNewContext("gc") as () => void;
+      const closed: string[] = [];
+      const note = ({ message }: Error) => message.includes("on garbage collection") && closed.push(message);
+      process.on("warning", note);
+      for (let round = 0; round < 20; round++) {
+        collect();
+        await sleep(10);
+      }
+      process.off("warning", note);
+      return closed;
+    };
+
+    const served = async () => {
+      writeFileSync(join(dir, "settings.json"), JSON.stringify({ publicUrl: "https://coly.tail1234.ts.net" }));
+      page(f, "plan");
+      writeFileSync(join(f.dir, "pages", "plan", "style.css"), "h1 { color: teal }");
+      const pages = host();
+      await pages.start();
+      pages.register(f.pages);
+      return { port: pages.port!, path: new URL((await pages.link(f.pages, "plan")).url).pathname };
+    };
+
+    afterEach(() => {
+      delete fileTestHooks.beforeOpen;
+    });
+
+    it.each(["", "style.css", "__pots/kit/pots.css"])("when the person leaves before %j is sent", async (file) => {
+      const { port, path } = await served();
+      const person = connect(port, "127.0.0.1", () => person.write(`GET ${path}${file} HTTP/1.1\r\nhost: localhost\r\n\r\n`));
+      const serverSawThemLeave = () => fetch(`http://127.0.0.1:${port}/`);
+      await new Promise<void>((resolve) => {
+        fileTestHooks.beforeOpen = async () => {
+          person.destroy();
+          await once(person, "close");
+          await serverSawThemLeave();
+          resolve();
+        };
+      });
+      expect(await closedByGarbageCollection()).toEqual([]);
+    });
+
+    it("when the page's version cannot be read", async () => {
+      const { port, path } = await served();
+      fileTestHooks.beforeOpen = () => void vi.spyOn(f.pages, "version").mockRejectedValueOnce(new Error("database is locked"));
+      expect((await fetch(`http://127.0.0.1:${port}${path}`)).status).toBe(500);
+      expect(await closedByGarbageCollection()).toEqual([]);
+    });
   });
 
   it("says with a link that it may open later when public DNS did not have its address", async () => {

@@ -58,6 +58,7 @@ export function judgeInput(args: {
   readonly people: ReadonlyMap<Address, LoggedPerson>;
   readonly threadNames: ReadonlyMap<Address, string>;
   readonly images?: readonly NewImage[];
+  readonly threadReplies?: number;
 }): JudgeInput {
   const { bot, place, events } = args;
   const forum = place.kind === "forum";
@@ -74,6 +75,9 @@ export function judgeInput(args: {
     list.push(reply);
   }
   const live = (thread: Address) => (repliesOf.get(thread) ?? []).filter((m) => m.deleted_at === null);
+  const openReplies = open ? (repliesOf.get(open) ?? []) : [];
+  const aboutEvent = openReplies.findIndex((r) => events.some((event) => event.message?.address === r.address));
+  const notShown = Math.min(Math.max(0, openReplies.length - (args.threadReplies ?? openReplies.length)), aboutEvent < 0 ? openReplies.length : aboutEvent);
   const lastActivity = (m: LoggedMessage) => Math.max(m.at, ...(m.thread === m.address ? live(m.address).map((r) => r.at) : []));
   const visible = (m: LoggedMessage) => m.deleted_at === null || m.deleted_text !== null || (m.thread === m.address && live(m.address).length > 0);
 
@@ -118,7 +122,7 @@ export function judgeInput(args: {
   if (open) {
     if (root) idOf(root);
     else threadId(open);
-    for (const r of repliesOf.get(open) ?? []) idOf(r);
+    for (const r of openReplies.slice(notShown)) idOf(r);
   }
   const answered = new Map(args.answered.map((m) => [m.address, m]));
   for (const m of [...args.top, ...args.replies, ...(args.root ? [args.root] : [])]) answered.set(m.address, m);
@@ -150,13 +154,16 @@ export function judgeInput(args: {
     };
   };
   const noticeOf = (n: LoggedNotice): JudgeNotice => ({ time: localMinute(n.at), notice: noticeText(n, nameOf(n.person, n.from_me === 1, n.person_name)) });
-  const threadLines = (thread: Address): JudgeItem[] =>
-    [
-      ...(repliesOf.get(thread) ?? []).map((r) => ({ at: r.at, item: view(r, true) })),
-      ...args.notices.filter((n) => n.thread === thread).map((n) => ({ at: n.at, item: noticeOf(n) as JudgeItem })),
+  const threadLines = (thread: Address, skip = 0): JudgeItem[] => {
+    const replies = (repliesOf.get(thread) ?? []).slice(skip);
+    const from = skip ? (replies[0]?.at ?? Infinity) : -Infinity;
+    return [
+      ...replies.map((r) => ({ at: r.at, item: view(r, true) })),
+      ...args.notices.filter((n) => n.thread === thread && n.at >= from).map((n) => ({ at: n.at, item: noticeOf(n) as JudgeItem })),
     ]
       .sort((a, b) => a.at - b.at)
       .map((line) => line.item);
+  };
 
   function view(m: LoggedMessage, inThread: boolean): JudgeMessage {
     const id = idOf(m);
@@ -243,7 +250,11 @@ export function judgeInput(args: {
   const placeView = first < 0 ? [] : placeLines.slice(first).map((line) => line.item);
 
   const threadPane = open
-    ? { firstMessage: root ? view(root, true) : rootless(open, true, (repliesOf.get(open) ?? [])[0]?.at ?? events[0]!.at), replies: threadLines(open) }
+    ? {
+        firstMessage: root ? view(root, true) : rootless(open, true, openReplies[0]?.at ?? events[0]!.at),
+        ...(notShown ? { earlierRepliesNotShown: notShown } : {}),
+        replies: threadLines(open, notShown),
+      }
     : undefined;
 
   const judged = events.map((event): JudgeEvent => {

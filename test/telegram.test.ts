@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { Effect } from "effect";
+import fc from "fast-check";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/telegram/index.ts";
@@ -49,6 +53,26 @@ function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] =
 }
 
 const methods = (name: string) => telegram.calls.filter((call) => call.method === name);
+
+interface Markdown {
+  type: string;
+  value?: string;
+  children?: Markdown[];
+}
+
+const gitHub = unified().use(remarkParse).use(remarkGfm);
+const BLOCKS = new Set(["root", "blockquote", "list", "listItem", "table", "tableRow", "footnoteDefinition"]);
+
+// Telegram reads a rich message's Markdown as GitHub does: https://core.telegram.org/bots/api#rich-markdown-style
+function shownByGitHub(markdown: string, lineEndingInParagraph: string): string {
+  const shown = (node: Markdown, inParagraph: boolean): string => {
+    if (node.type === "break") return "\n";
+    if (node.type === "text") return node.value!.replace(/[ \t]*\r?\n[ \t]*/g, inParagraph ? lineEndingInParagraph : " ");
+    if (node.value !== undefined) return node.value;
+    return (node.children ?? []).map((child) => shown(child, inParagraph || node.type === "paragraph")).join(BLOCKS.has(node.type) ? "\n\n" : "");
+  };
+  return shown(gitHub.parse(markdown) as Markdown, false);
+}
 
 describe("receiving", () => {
   it("says the token is wrong when Telegram does not know it", async () => {
@@ -604,6 +628,26 @@ describe("sending", () => {
       markdown:
         "Done:  \n• one  \n• two `a\nb` <b>x  \ny</b>\n\n> quote  \n> more\n\n- item  \n  next\n\n```\ncode\nline\n```\n\nhard  \nalready\\\nhard  \r\nwindows\\\\  \nescaped",
     });
+  });
+
+  it("keeps each line break of the text in what Telegram shows, and the text itself, for random lines of words and Markdown marks, but after a bare URL that ends in a backslash", async () => {
+    await channel.start(sink());
+    const word = fc.constantFrom("a", "中文", "x y", "*", "**b**", "_i_", "`c`", "[l](https://e.x)", "<b>", "</b>", "\\", "|", "#", "1.", "-", ">", "~", " ", "  ", "&amp;", "https://e.x/p");
+    const start = fc.constantFrom("", "", "", "- ", "1. ", "> ", "# ", "    ", "  ", "```", "| a |", "---", "===");
+    const line = fc.tuple(start, fc.array(word, { maxLength: 4 }), fc.constantFrom("", "", "  ", "\\", "\r")).map(([first, words, end]) => first + words.join("") + end);
+    // Telegram's Bot API reads a backslash at the end of a line after a bare URL as a line break, where GitHub takes it into the URL: https://github.com/Crokily/pi-durable-bot/pull/430
+    const bareUrlEndingInBackslash = /https?:\/\/\S*\\\r?\n/;
+    let sends = 0;
+    await fc.assert(
+      fc.asyncProperty(fc.array(line, { minLength: 2, maxLength: 7 }), async (lines) => {
+        const text = lines.join("\n");
+        fc.pre(text.trim() !== "" && !bareUrlEndingInBackslash.test(text));
+        await channel.send("telegram:#111", text, `s${++sends}`);
+        const { markdown } = methods("sendRichMessage").at(-1)!.params.rich_message as { markdown: string };
+        expect(shownByGitHub(markdown, " ")).toBe(shownByGitHub(text, "\n"));
+      }),
+      { numRuns: 300 },
+    );
   });
 
   it("makes a bare URL with Chinese text right after it a link to itself, as Telegram would link that text too", async () => {

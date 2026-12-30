@@ -235,6 +235,13 @@ createServer((req, res) => {
     expect(await fails("wake", "--at", "someday")).toBe('ERROR\n  bad time "someday"; use for example "2026-10-28 09:00" (local time) or Unix ms');
   });
 
+  it("takes a date without a time as local midnight", async () => {
+    const wake = await gateway.run(["wake", "--at", "2099-01-02"], { env: { TZ: "America/New_York" } });
+    const { id, due_at } = JSON.parse(wake.stdout) as { id: number; due_at: number };
+    expect(await pots("wake", "--cancel", String(id))).toBe("cancelled\n");
+    expect(due_at).toBe(Date.parse("2099-01-02T00:00-05:00"));
+  });
+
   it("says where a wake comes from, and sets a wake once per ID", async () => {
     const first = JSON.parse(await pots("wake", "--in", "30m", "--note", "new mail", "--from", "inbox-watch", "--id", "mail-1")) as Record<string, unknown>;
     expect(first).toMatchObject({ note: "new mail", set_by: "agent", source: "inbox-watch", request_id: "mail-1" });

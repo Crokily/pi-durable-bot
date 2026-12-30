@@ -6,7 +6,7 @@ import { Command, Flag, Prompt } from "effect/cli";
 import { runningGateway } from "../core/home.ts";
 import { findShell } from "../windows/admin.ts";
 import { checkJudge, checkModel, confirmWords, setUpModel } from "./ai.ts";
-import { firstWake, idFor, makerOf } from "../bot/new-bot.ts";
+import { firstWake, idFor, makerOf, nameProblem } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
 import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.ts";
@@ -17,6 +17,11 @@ import { failIfNodeMisreads } from "./misread-folder.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
 import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, sayIfOnlyNow, Service, takeProxy } from "./service.ts";
 import { words } from "./words.ts";
+
+const named = (name: string) => {
+  const problem = nameProblem(name.trim());
+  return problem ? Effect.fail(problem) : Effect.succeed(name);
+};
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
 
@@ -55,6 +60,7 @@ export const initCommand = Command.make(
       const interactive = process.stdin.isTTY === true;
       const ask = <A>(prompt: Prompt.Prompt<A>, missing: string) => (interactive ? Prompt.run(prompt) : Effect.fail(userError(`${missing} (no terminal to ask in)`)));
       const user = userInfo().username;
+      if (Option.isSome(input.name)) yield* named(input.name.value).pipe(Effect.mapError(userError));
 
       yield* Console.log(w.intro);
       yield* failIfNodeMisreads;
@@ -87,7 +93,7 @@ export const initCommand = Command.make(
       const model = given === undefined ? yield* setUpModel(models) : yield* checkModel(models, given);
 
       yield* step(2, w.stepName);
-      const name = Option.isSome(input.name) ? input.name.value : yield* ask(Prompt.String({ message: w.whatName, default: "Pots" }), "pass --name");
+      const name = Option.isSome(input.name) ? input.name.value : yield* ask(Prompt.String({ message: w.whatName, default: "Pots", validate: named }), "pass --name");
       const id = idFor(name);
       const judge = Option.isSome(input.judge) ? yield* checkJudge(models, input.judge.value, model) : "off";
       const started = yield* makeAndStart({ id, name, model, judge, about: Option.getOrUndefined(input.about)?.trim(), others, noService: input.noService, serviceProblem, system: input.system });

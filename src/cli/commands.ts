@@ -9,7 +9,7 @@ import { describePageServer, type PageServerStatus } from "../pages/status.ts";
 import { agentCommands } from "./agent.ts";
 import { botCommand } from "./bots.ts";
 import { chatCommand } from "./chat.ts";
-import { control, gatewayCall, listBots, userError } from "./control.ts";
+import { botError, control, gatewayCall, listBots, userError } from "./control.ts";
 import { initCommand } from "./init.ts";
 import { loginCommand } from "./login.ts";
 import { sayIfNodeMisreads } from "./misread-folder.ts";
@@ -73,6 +73,7 @@ const status = Command.make("status", {}, () =>
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
             holds?: Held[];
             failure?: string;
+            definitionError?: string;
           };
           for (const hold of bot.holds ?? []) {
             const kept = held.get(hold.model);
@@ -86,6 +87,7 @@ const status = Command.make("status", {}, () =>
           const waiting = wait
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
             : "";
+          const definition = bot.definitionError === undefined ? "" : `; bot.json has an error, so it keeps its last good settings: ${bot.definitionError}`;
           const children = bot.children ? `, ${bot.children} child${bot.children === 1 ? "" : "ren"} working` : "";
           const channels = bot.channels.map(({ id: channel, down }) => {
             if (!down) return channel;
@@ -93,9 +95,12 @@ const status = Command.make("status", {}, () =>
             return `${channel} (${down.reason === undefined ? `connecting since ${since}` : `disconnected since ${since}: ${down.reason}`})`;
           });
           const model = bot.fallback ? `${bot.model} (fallback for ${bot.fallback.primary}: ${bot.fallback.why})` : bot.model;
-          return `${id}: ${bot.name}, ${model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${failure}${waiting}${error}`;
+          return `${id}: ${bot.name}, ${model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${definition}${failure}${waiting}${error}`;
         }),
-        Effect.orElseSucceed(() => `${id}: not running`),
+        Effect.orElseSucceed(() => {
+          const why = pid === undefined ? "" : botError(id).reason;
+          return `${id}: not running${why ? `: ${why}` : ""}`;
+        }),
       );
       yield* Console.log(line);
     }

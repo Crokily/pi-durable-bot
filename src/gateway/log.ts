@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Layer, Schedule } from "effect";
 import type { Address, AutomaticLine, ButtonPress, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
+import type { ChoicesSent } from "../core/choices.ts";
 import { type Sql, SQLITE, sqliteErrorIn, type SqlExecutor } from "../core/sql.ts";
 import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
@@ -103,7 +104,8 @@ CREATE TABLE IF NOT EXISTS gw_outbox (
   message TEXT,
   created_at INTEGER NOT NULL,
   sent_at INTEGER,
-  answering TEXT
+  answering TEXT,
+  choices TEXT
 );
 CREATE INDEX IF NOT EXISTS gw_outbox_lines ON gw_outbox (to_address, created_at) WHERE ${LINE_IDS};
 CREATE INDEX IF NOT EXISTS gw_outbox_sent ON gw_outbox (sent_at);
@@ -129,6 +131,7 @@ const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definiti
   ["gw_places", "description", "TEXT"],
   ["gw_people", "bot", "INTEGER"],
   ["gw_outbox", "answering", "TEXT"],
+  ["gw_outbox", "choices", "TEXT"],
   ["gw_messages", "quote", "TEXT"],
   ["gw_messages", "forwarded_from", "TEXT"],
   ["gw_messages", "previews", "TEXT"],
@@ -146,7 +149,7 @@ export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (plac
 - gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one), group, forum (a list of threads, such as a Discord forum or a Telegram group with topics), document (each comment in it is a thread) or call (a video call; its messages are what people said, as text made from speech, and what they typed). description: what the place is for, as the platform shows it.
 - gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
 - gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
-- gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers). state: sent, unsent (it did not go out), or sending (on its way, or it is not known whether it went out).
+- gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering, choices): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers). choices: how the send's choices went (JSON): as buttons, with their labels, or as a numbered list at the end of text, and why. state: sent, unsent (it did not go out), or sending (on its way, or it is not known whether it went out).
 - gw_inbox(channel, event_id, received_at, raw, state, error, once_message, later_press): the raw events as received. For single-use buttons, once_message is the message they are on. later_press is 1 after the first press.
 - gw_forms(name, form, updated_at): the forms stored with pots form add; form is the platform's JSON.
 - gw_spans(span_id, trace_id, parent_id, name, start_at, end_at, status, error, attributes, links): what the gateway did, the last 7 days. One trace per wake: name wake (attributes reason, place, events, submission), its sends (name send, attributes send, to, result). pots trace shows them.
@@ -269,6 +272,7 @@ export interface OutboxRecord {
   message: string | null;
   created_at: number;
   answering: string | null;
+  choices: string | null;
 }
 
 export class MessageLog extends Context.Service<
@@ -302,7 +306,7 @@ export class MessageLog extends Context.Service<
     threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     lineId(notice: OutageNotice, lineOf: (address: Address) => Address): Effect.Effect<string | undefined, LogError>;
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
-    outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
+    outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine, choices?: ChoicesSent): Effect.Effect<void, LogError>;
     outboxUnsent(sendId: string): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
     messagesOfOtherSends(sendId: string): Effect.Effect<ReadonlySet<Address>, LogError>;
@@ -660,12 +664,15 @@ function makeLog(sql: Sql): MessageLog["Service"] {
         return (before.answering ?? undefined) === answering ? before.send_id : sendId;
       }),
 
-    outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at, answering FROM gw_outbox WHERE send_id = ?", sendId)),
+    outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at, answering, choices FROM gw_outbox WHERE send_id = ?", sendId)),
 
-    outboxStart: (sendId, to, text, line) =>
+    outboxStart: (sendId, to, text, line, choices) =>
       dbAt(async (now) => {
         await sql.run("DELETE FROM gw_outbox WHERE send_id = ? AND state = 'unsent'", sendId);
-        await sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering) VALUES (?, ?, ?, 'sending', ?, ?)", sendId, to, text, now, line?.answering ?? null);
+        await sql.run(
+          "INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering, choices) VALUES (?, ?, ?, 'sending', ?, ?, ?)",
+          sendId, to, text, now, line?.answering ?? null, choices ? JSON.stringify(choices) : null,
+        );
       }),
 
     outboxUnsent: (sendId) => db(() => sql.run("UPDATE gw_outbox SET state = 'unsent' WHERE send_id = ?", sendId)),

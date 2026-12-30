@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { Choices } from "./choices.ts";
 
 export type Address = string;
 
@@ -214,8 +215,9 @@ export interface ChannelAdapter {
   owns(address: Address): boolean;
   placeOf(address: Address): Address | undefined;
   translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
-  send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage>;
-  checkText?(to: Address, text: string, line?: AutomaticLine): string | undefined | Promise<string | undefined>;
+  send(to: Address, text: string, sendId: string, line?: AutomaticLine, choices?: Choices): Promise<SentMessage>;
+  checkText?(to: Address, text: string, line?: AutomaticLine, choices?: Choices): string | undefined | Promise<string | undefined>;
+  buttons?(to: Address, choices: Choices): true | string;
   findSent?(to: Address, sendId: string, since: number, text?: string, ofOtherSends?: ReadonlySet<Address>): Promise<SentMessage | undefined>;
   canFindSent?(to: Address): boolean;
   readonly repeatsDroppedFor?: number;

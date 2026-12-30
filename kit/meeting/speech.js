@@ -1,4 +1,4 @@
-// What the bot says in a call: its messages in order, each in pieces of a clause or so, as its voice makes them. A message
+// What the bot says in a call: its messages in order, each in pieces of a sentence or so, as its voice makes them. A message
 // waits for a pause of the others, is said, and is held while someone else speaks; then it goes on by itself.
 // It takes times and gives events, and asks for sound with play and hush, so a test can run it without any.
 globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 500, breath = 300, wordless = 2_000, away = 30_000, patience = 8_000, late = 15_000 } = {}) => {
@@ -49,7 +49,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
     return gone.length > 0;
   };
 
-  // It goes on from the beginning of the clause, so that people hear a whole one, but only once: a clause that is held
+  // It goes on from the beginning of the piece, so that people hear a whole sentence, but only once: a piece that is held
   // again goes on from where it was, and so it comes to its end however often someone speaks.
   const hold = (t) => {
     const [message] = messages;
@@ -62,6 +62,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       piece.repeats = true;
     }
     message.free = undefined;
+    atOnce.delete(message.id);
     speech = { is: "holds", at: speech.at, from, since: t, heard };
   };
 
@@ -111,7 +112,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       if (!message) return;
       const hurries = atOnce.has(message.id);
       if (speech.is === "says") {
-        if (!hurries && spokenInto(room)) return hold(t);
+        if (spokenInto(room)) return hold(t);
         if (speech.began !== undefined) return;
         sayNext(t);
         if (speech.began === undefined && (message.broken !== undefined || t - speech.waits > late)) stop(t, "voice", message.id);
@@ -123,13 +124,16 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
         if (t - speech.since < wordless) return;
       }
       message.free ??= t;
-      if (!hurries && (t - spoke(room) < gap || (held && room.writes))) {
+      const pause = t - spoke(room);
+      if (hurries ? pause < breath : pause < gap || (held && room.writes)) {
         if (t - message.free <= patience || message.told) return;
         message.told = true;
-        return emit({ e: "waits", id: message.id, seconds: Math.round((t - message.free) / 1000), ...(held ? { said: speech.heard } : {}) });
+        return emit({ e: "waits", id: message.id, seconds: Math.round((t - message.free) / 1000), ...(held ? { said: speech.heard } : {}), ...(hurries ? { atOnce: true } : {}) });
       }
-      // A voice without words can be its own, out of someone's loudspeaker, and would stop it again and again.
-      if (held && gaveAt < speech.since) message.onlyWords = true;
+      // A voice without words can be its own, out of someone's loudspeaker, and would stop it again and again. What the
+      // bot asked to say at once stops for a voice all the same: when that was its own, it goes on later by itself.
+      if (hurries) message.onlyWords = false;
+      else if (held && gaveAt < speech.since) message.onlyWords = true;
       const { at = 0, from = 0 } = speech;
       says(t, at, from);
     },
@@ -155,8 +159,12 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       const message = messages.find((each) => each.id === id);
       if (message) message.broken = why;
     },
-    // These are said now, and nobody's voice or words hold them: the bot asked for it.
-    hurry: (ids) => ids.forEach((id) => atOnce.add(id)),
+    // These begin in the next gap between words, without waiting for a pause or for Pots: the bot asked for it. Who
+    // speaks into them holds them as anything else. When no gap comes for long, the bot is told again.
+    hurry: (ids) => {
+      for (const id of ids) atOnce.add(id);
+      for (const message of messages) if (ids.includes(message.id)) message.free = message.told = undefined;
+    },
     // Words of someone went out to Pots.
     gave: (words, t) => {
       open.set(words, t);

@@ -43,6 +43,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const channel of channels) {
+    await channel.call("stop", {}).catch(() => {});
     await channel.call("leave", {}).catch(() => {});
     await channel.stop();
   }
@@ -86,6 +87,12 @@ function tone(): Buffer {
   wav.writeUInt32LE(160_000, 40);
   return wav;
 }
+
+test("what still waits after speak is told as such, with what was heard of it", async () => {
+  const channel = createChannel({ id: "meet", type: "meeting" }, { botDir: dir, botName: "Nova", log: () => {} });
+  const [told] = await channel.translate({ e: "waits", at: 1, place: { address: "meet:#x" }, seconds: 8, text: "The total is wrong.", said: "The to", atOnce: true });
+  expect(told!.text).toBe('You asked with speak to say this, and it still waits, because nobody has left a gap of 0.3 s between their words in the last 8 s: "The total is wrong." Heard of it so far: "The to" It begins at the first such gap. stop drops it.');
+});
 
 test("a meeting refuses wakeFrom", async () => {
   await expect(loadChannel({ id: "meet", type: "meeting", wakeFrom: ["meet:@1"] }, { botDir: dir, botName: "Nova", log: () => {} })).rejects.toThrow(/a meeting takes no "wakeFrom"/);
@@ -240,6 +247,17 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     const channel = await open();
     await join_(channel);
     await inPage(channel, "setInterval(() => { for (const end = Date.now() + 300; Date.now() < end; ); }, 310), fake.voice(60_000), 1");
+    await until(() => happened.find((each) => each.text?.includes("no captions come")), 20_000);
+  });
+
+  test("the bot's own captions are no captions of the others: who then speaks without any is told as soon", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    await until(() => inPage(channel, "potsSeat.now().people.some((p) => p.me)"));
+    await inPage(channel, "fake.says(1, 'hello Ann shall we begin'), 1");
+    await sleep(1_500);
+    await inPage(channel, "fake.voice(60_000), 1");
     await until(() => happened.find((each) => each.text?.includes("no captions come")), 20_000);
   });
 
@@ -421,7 +439,7 @@ process.stdout.write(wav);`,
     useMeetScript();
     const channel = await open({ voice: voiceThatReads(/[a-z]/gi, "a short noise") });
     const { place } = await join_(channel);
-    await channel.send(place, "The plan is ready. 今天是星期四，明天我们开始。", "s1");
+    await channel.send(place, "The plan is ready for Friday. 今天是星期四，明天我们开始。", "s1");
     expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringMatching(/"今天是星期四，明天我们开始。"$/) });
   });
 
@@ -429,12 +447,12 @@ process.stdout.write(wav);`,
     useMeetScript();
     const channel = await open({ voice: voiceThatReads(/[a-z]/gi, "no sound") });
     const { place } = await join_(channel);
-    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。今天是星期四。See you tomorrow.", "s1");
+    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。今天是星期四，我们下午三点开会。See you all tomorrow morning.", "s1");
     const nobodyHeard = await until(() => {
       const told = happened.filter((each) => each.mentionsMe && each.text?.startsWith("Nobody heard these words of yours"));
       return told.length === 2 && told;
     });
-    expect(nobodyHeard.map((each) => each.text!.slice(each.text!.indexOf('"')))).toEqual(['"今天是星期四。"', '"我把 合并了 里发你链接"']);
+    expect(nobodyHeard.map((each) => each.text!.slice(each.text!.indexOf('"')))).toEqual(['"今天是星期四，我们下午三点开会。"', '"我把 合并了 里发你链接"']);
     await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'said')"));
     expect(happened.filter((each) => each.kind === "edit")).toEqual([]);
   });
@@ -476,7 +494,10 @@ process.stdout.write(wav);`,
     await inPage(channel, "fake.shows('A slide for the first call')");
     const picture = await channel.live!.scene(first.place);
     const spoken = await channel.send(first.place, "This offer is only for you.", "s1");
-    await channel.call("leave", {});
+    const leaving = channel.call("leave", {});
+    await sleep(500);
+    await channel.call("stop", {});
+    await leaving;
     const { place } = await join_(channel, "bbb-bbbb-bbb");
     const next = await channel.live!.scene(place);
     writeFileSync(ready, "");
@@ -486,6 +507,25 @@ process.stdout.write(wav);`,
     expect(await inPage(channel, "potsSeat.log.filter((x) => x.e === 'saying').length")).toBe(0);
     expect(happened.find((each) => each.kind === "edit" && each.message === spoken.message)?.text).toBe("(not said) This offer is only for you.");
     expect(await inPage(channel, "fake.chat().filter((text) => text.includes('offer')).length")).toBe(0);
+  });
+
+  test("what the bot still says is said before it leaves, and who speaks into it keeps it in the call", async () => {
+    useMeetScript();
+    const channel = await open({ voice: TONE.replace("n=8000", "n=24000") });
+    const { place } = await join_(channel);
+    const bye = await channel.send(place, "That is all for today. Goodbye.", "s1");
+    const began = Date.now();
+    expect(await channel.call("leave", {})).toEqual({ left: true });
+    expect(Date.now() - began).toBeGreaterThan(2_500);
+    expect(happened.filter((each) => each.message === bye.message && each.kind === "edit")).toEqual([]);
+
+    const next = await join_(channel, "bbb-bbbb-bbb");
+    await channel.send(next.place, "That is all for today. Goodbye.", "s2");
+    await until(() => inPage(channel, "potsSeat.speaking()"));
+    const leaving = channel.call("leave", {});
+    await inPage(channel, "fake.voice(1_500), 1");
+    expect(await leaving).toMatchObject({ left: false, why: expect.stringContaining("someone spoke into") });
+    expect(await inPage(channel, "potsSeat.now().state")).toBe("in");
   });
 
   test.skipIf(process.platform !== "linux")("a page or a file takes the place of the whole screen", async () => {
@@ -625,11 +665,11 @@ process.stdout.write(wav);`,
     await expect(channel.send(`${place}/chat`, "the notes", "s3")).rejects.toThrow(/no chat that takes a message.*Chat isn't available/);
   });
 
-  test("what it wants to say waits as long as nobody pauses, the bot is told, and says it now", async () => {
+  test("what it wants to say waits as long as nobody pauses, the bot is told, and speak says it without a pause", async () => {
     useMeetScript();
     const channel = await open({ voice: TONE.replace("n=8000", "n=32000") });
     const { place } = await join_(channel);
-    await inPage(channel, "fake.voice(60_000), 1");
+    await inPage(channel, "fake.voice(10_000), 1");
     await sleep(500);
     await channel.send(place, "The total is wrong.", "s1");
     await channel.send(place, "It should be twenty thousand.", "s2");
@@ -877,7 +917,7 @@ process.stdout.write(wav);`,
     await sleep(700);
     await inPage(channel, "fake.says(9, 'our price goes up in May'), 1");
     expect(await until(() => said("our price goes up in May"))).toMatchObject({ person: { name: "What you present" } });
-    expect(await channel.translate({ e: "deaf", at: 1, place: { address: "meet:#x" }, secondEar: true })).toMatchObject([{ text: expect.stringContaining("Your second ear listens all the same") }]);
+    expect(await channel.translate({ e: "deaf", at: 1, place: { address: "meet:#x" }, secondEar: true })).toMatchObject([{ text: expect.stringContaining("Your second ear hears only a part of it") }]);
   });
 
   test("a page that starts its sound by itself is silent in the call, until the bot plays it", async () => {

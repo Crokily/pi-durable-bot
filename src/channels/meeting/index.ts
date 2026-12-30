@@ -36,6 +36,7 @@ const WAKE_PICTURE_WIDTH = 1_280;
 const TAKE_TRIES = 5;
 const AROUND_WORDS_MS = 300;
 const LAST_WORDS_MS = 10_000;
+const SAID_BEFORE_LEAVING_MS = 30_000;
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
@@ -77,6 +78,7 @@ interface PageLine {
   readonly why?: string;
   readonly minutes?: number;
   readonly seconds?: number;
+  readonly atOnce?: boolean;
   readonly mine?: boolean;
   readonly ears?: Ears;
 }
@@ -331,7 +333,7 @@ class MeetingChannel implements ChannelAdapter {
     const on = params.on !== false && params.up !== false;
     switch (method) {
       case "leave":
-        return this.#leave(room);
+        return this.#leaveAfterWords(room);
       case "present": {
         const since = room.call.stoodBack?.since;
         const shown = (await this.#present(room, params)) as Answer;
@@ -1031,14 +1033,26 @@ class MeetingChannel implements ChannelAdapter {
     return { done: false, why: `the call's Chrome asks on this computer's screen what to show, and waits: someone at this computer, or you on your screen, chooses the screen in its window and presses Share.${allow} You will be told when it is on show, or refused` };
   }
 
+  async #leaveAfterWords(room: Room): Promise<unknown> {
+    const { call } = room;
+    for (const end = Date.now() + SAID_BEFORE_LEAVING_MS; this.#room === room && call.state === "in" && Object.keys(call.spoken).length && Date.now() < end; await sleep(200)) {
+      const saying = (await room.tab.run<SeatNow>("potsSeat.now()").catch(() => undefined))?.saying;
+      const paused = saying?.held && call.spoken[saying.id];
+      if (paused) return { left: false, why: `someone spoke into what you say, so it is paused, and you are still in the call: "${paused}" Heard of it so far: "${saying.soFar}" It goes on as usual. leave again goes when it is said; stop, then leave, goes at once` };
+      await this.#read();
+    }
+    return this.#leave(room);
+  }
+
   async #leave(room: Room): Promise<unknown> {
     room.leaving = true;
+    const notSaid = Object.values(room.call.spoken);
     await this.#read();
     const answer = room.call.state === "in" ? await this.#page(room, "leave()").catch((error: unknown): Answer => ({ done: false, why: String(error) })) : { done: true };
     await room.tab.run("potsSeat.look()").catch(() => {});
     await this.#read();
     await this.#close(room);
-    return { left: true, ...(answer.done ? {} : { note: `the page did not leave (${answer.why ?? "no answer"}), so its Chrome was closed` }) };
+    return { left: true, ...(notSaid.length ? { notSaid } : {}), ...(answer.done ? {} : { note: `the page did not leave (${answer.why ?? "no answer"}), so its Chrome was closed` }) };
   }
 
   async #close(room: Room): Promise<void> {
@@ -1158,15 +1172,17 @@ function happenings(raw: Raw): Happening[] {
     case "waits":
       return [
         told(
-          raw.said === undefined
-            ? `This still waits to be said, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" It is said at the next pause. speak says it now, stop drops it.`
-            : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause after you are done. speak says it now, stop ends it.`,
+          raw.atOnce
+            ? `You asked with speak to say this, and it still waits, because nobody has left a gap of 0.3 s between their words in the last ${raw.seconds} s: "${raw.text}"${raw.said === undefined ? "" : ` Heard of it so far: "${raw.said}"`} It begins at the first such gap. stop drops it.`
+            : raw.said === undefined
+              ? `This still waits to be said, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" It is said at the next pause. speak says it at the next gap of 0.3 s between words, and who speaks into it still pauses it; stop drops it.`
+              : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause after you are done. speak goes on at the next gap of 0.3 s between words, and who speaks into it still pauses it; stop ends it.`,
         ),
       ];
     case "drew":
       return [told(`What you drew in your picture failed, so the usual one is back: ${raw.text}`)];
     case "deaf":
-      return [told(`Someone speaks in the call, but no captions come: they are off, or set to another language. ${raw.secondEar ? "Your second ear listens all the same." : "Until that changes you hear nothing."} You are told this once in a call.`)];
+      return [told(`Someone speaks in the call, but no captions come: they are off, or set to another language. ${raw.secondEar ? "Your second ear hears only a part of it: stretches in which Meet marks someone as speaking and writes no captions at all." : "Until that changes you hear nothing."} You are told this once in a call.`)];
     case "unread":
       return [told(`Some captions came in a form that the script of this site cannot read (${raw.text}), so you may miss words. The picture of the call shows them. You are told this once in a call.`)];
     case "leash":

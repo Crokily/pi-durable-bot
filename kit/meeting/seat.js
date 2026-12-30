@@ -649,10 +649,11 @@
 
   // What the script of the site tells.
   seat.caption = ({ name, mine, ...caption }) => {
-    captioned = Date.now();
     stirred();
     if (name) shown.set(caption.who, { name, mine });
-    if (caption.who !== me && utterances.caption(caption, Date.now()) && !mine) wordsAt = Date.now();
+    if (caption.who === me) return;
+    if (someone(caption.who)) captioned = Date.now();
+    if (utterances.caption(caption, Date.now()) && !mine) wordsAt = Date.now();
   };
   seat.voice = (who) => {
     if (me && who !== me) utterances.voice(who, Date.now());

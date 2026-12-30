@@ -463,8 +463,9 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["half a sen", { file: platform, line: request }],
         ["SLACK_BOT_TOKEN: ", { file: platform, line: line({ id: "m-page", text: "sent from the page" }) }],
         ["sent from the page", { file: platform, line: line({ id: "m-ask-answer", text: "(the chat page: wrote SLACK_BOT_TOKEN)", answers: "m-ask", saved: ["SLACK_BOT_TOKEN"], skipped: [] }) }],
-        ["answered on the chat page", "tence\r"],
-        ["half a sentence", null],
+        ["answered on the chat page", null],
+        ["half a sen", "tence\r"],
+        ["tence", null],
       ],
     );
     expect(screen).toContain("you: sent from the page");

@@ -1,6 +1,7 @@
 # A pull request waits for the checks and the tests related to it on Linux and Windows, also on macOS when it changes
-# what only macOS runs (scripts/changes.ts), and for TLC on the models it touches. After a merge, main runs all tests
-# on the three systems and the real installs: that shows what the selection missed, and nobody waits for it. A release
+# a file that scripts/changes.ts takes for Mac code (docs/development.md says which), and for TLC on the models it
+# touches. After a merge, main runs all tests on the three systems and the real installs: that shows what the selection
+# missed, and nobody waits for it. A release
 # and the manual run with mode=full run everything. A pull request's jobs check out GitHub's merge of it into the base
 # branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha stays where
 # the pull request started, so main's later changes would count as the pull request's.

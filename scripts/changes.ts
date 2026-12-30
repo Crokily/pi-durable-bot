@@ -24,6 +24,7 @@ function pagesOnly(): boolean {
 }
 
 const LOCKFILE = "package-lock.json";
+const MAC_PATH = /(?:^|[/._-])(?:mac|macos|imsg)(?:[/._-]|$)/;
 
 function namesMacos(rev: string, paths: string[]): boolean {
   if (!paths.length) return false;
@@ -35,9 +36,9 @@ function namesMacos(rev: string, paths: string[]): boolean {
 function macos(): boolean {
   if (all) return true;
   const from = git("merge-base", base, "HEAD").trim();
-  const files = [...changed].filter((path) => path !== LOCKFILE);
+  const files = [...changed].filter((path) => path !== LOCKFILE && !path.endsWith(".md"));
   return (
-    files.some((path) => path.startsWith("src/macos/")) ||
+    files.some((path) => MAC_PATH.test(path)) ||
     namesMacos(from, files) ||
     namesMacos("HEAD", files) ||
     git("diff", "--name-only", "-Gdarwin", from, "HEAD", "--", LOCKFILE) !== ""

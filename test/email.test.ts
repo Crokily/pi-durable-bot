@@ -117,6 +117,9 @@ function flowed(text: string, delsp: boolean): string {
     .join("\r\n");
 }
 
+// libmime 5.6.5 keeps the space-stuffing of a line that continues a soft break with DelSp=yes; RFC 3676 removes it: https://www.rfc-editor.org/rfc/rfc3676#section-4.4
+const stuffedLineAfterDelSpBreak = /^(?!>|-- \r\n)[^\r\n]* \r\n /m;
+
 const MISSING = /^the Sent folder does not have the email; it may have gone through/;
 
 describe("email channel: receiving", () => {
@@ -330,7 +333,7 @@ describe("email channel: receiving", () => {
     expect(reply.text).not.toContain("left out");
   });
 
-  it("reads every line of a reply as the sender wrote it, its quotes too, for random lines sent in base64, quoted-printable or format=flowed", async () => {
+  it("reads every line of a reply as the sender wrote it, its quotes too, for random lines sent in base64, quoted-printable or format=flowed, but a stuffed line after a DelSp=yes soft break", async () => {
     const words = fc.array(fc.constantFrom("Thanks.", "New requirement:", "谢谢。", "新的要求：", "Cancel Friday deployment.", "取消周五的部署。", "a", "中文", "x=y", "=3D", "=?utf-8?q?x?=", "?", "-", "*", "|", "<b>", "From"), {
       minLength: 1,
       maxLength: 12,
@@ -344,10 +347,12 @@ describe("email channel: receiving", () => {
     await fc.assert(
       fc.asyncProperty(fc.array(line, { minLength: 1, maxLength: 8 }), encoding, async (lines, how) => {
         const text = lines.join("\n");
-        fc.pre(text.trim() !== "");
-        const flowedType = `text/plain; charset=utf-8; format=flowed${how === "flowed with delsp" ? "; delsp=yes" : ""}`;
+        const delsp = how === "flowed with delsp";
+        const body = flowed(text, delsp);
+        fc.pre(text.trim() !== "" && !(delsp && stuffedLineAfterDelSpBreak.test(body)));
+        const flowedType = `text/plain; charset=utf-8; format=flowed${delsp ? "; delsp=yes" : ""}`;
         const message = how.startsWith("flowed")
-          ? { raw: `From: ${COLIN}\r\nTo: ${BOT}\r\nSubject: Re: Plan\r\nMIME-Version: 1.0\r\nContent-Type: ${flowedType}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${flowed(text, how === "flowed with delsp")}\r\n` }
+          ? { raw: `From: ${COLIN}\r\nTo: ${BOT}\r\nSubject: Re: Plan\r\nMIME-Version: 1.0\r\nContent-Type: ${flowedType}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${body}\r\n` }
           : { from: COLIN, to: BOT, subject: "Re: Plan", text, ...(how === "as nodemailer picks" ? {} : { textEncoding: how }) };
         const { mail } = await readMail(await email(message), Date.parse("2026-12-09T03:00:00Z"));
         expect(mail.text).toBe(text.trimEnd());

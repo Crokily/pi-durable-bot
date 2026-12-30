@@ -635,6 +635,7 @@ describe("sending", () => {
     const word = fc.constantFrom("a", "中文", "x y", "*", "**b**", "_i_", "`c`", "[l](https://e.x)", "<b>", "</b>", "\\", "|", "#", "1.", "-", ">", "~", " ", "  ", "&amp;", "https://e.x/p");
     const start = fc.constantFrom("", "", "", "- ", "1. ", "> ", "# ", "    ", "  ", "```", "| a |", "---", "===");
     const line = fc.tuple(start, fc.array(word, { maxLength: 4 }), fc.constantFrom("", "", "  ", "\\", "\r")).map(([first, words, end]) => first + words.join("") + end);
+    // Telegram's Bot API reads a backslash at the end of a line after a bare URL as a line break, where GitHub takes it into the URL: https://github.com/Crokily/pi-durable-bot/pull/430
     const bareUrlEndingInBackslash = /https?:\/\/\S*\\\r?\n/;
     let sends = 0;
     await fc.assert(

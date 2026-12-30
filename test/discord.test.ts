@@ -2,9 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openDatabase } from "../src/agent/agent.ts";
 import { DiscordChannel } from "../src/channels/discord/index.ts";
 import { type ChannelSink, type ConnectionChange, type Happening, MAY_HAVE_BEEN_SENT, NotSent } from "../src/core/channel.ts";
+import { MessageLog } from "../src/gateway/log.ts";
 import { FakeDiscord, Reply } from "./support/discord.ts";
 import { trackPresses } from "./support/buttons.ts";
 import { TEST_MS, WAIT_MS } from "./support/limits.ts";
@@ -148,7 +151,10 @@ async function connect(options: Parameters<typeof memorySink>[0] & { token?: str
   fake.onReady = () => fake.dispatch("GUILD_CREATE", GUILD);
   let posted = 900;
   fake.route("POST", "/channels/(\\d+)/messages", (request, match) =>
-    message({ id: String(++posted), channel_id: match[1], author: BOT, content: request.body.content, nonce: request.body.nonce, channel_type: undefined, guild_id: undefined }),
+    message({
+      id: String(++posted), channel_id: match[1], author: BOT, content: request.body.content, nonce: request.body.nonce, components: request.body.components ?? [],
+      channel_type: undefined, guild_id: undefined,
+    }),
   );
   const log = options.log ?? new Map<string, unknown>();
   const { sink, events, logs, changes } = memorySink({ ...options, log });
@@ -658,6 +664,74 @@ describe("Discord channel", () => {
     expect(await translate(clicks[3]!.raw)).toMatchObject([
       { kind: "interaction", text: `clicked button "Slack one" (custom_id form:slackish), and no form opened: the form slackish is not a Discord modal's data (a title and components)` },
     ]);
+  });
+
+  it("sends choices as gray single-use buttons under the text, five to a row", async () => {
+    const { fake, channel } = await connect();
+    await channel.send("discord:#20", "发吗？", "s1", undefined, ["发", "改一下", "不发", "明天再说", "问问 Bob", "先发测试环境", "取消"]);
+    const button = (label: string, n: number) => ({ type: 2, style: 2, label, custom_id: `once:choice:${n}` });
+    expect(fake.requested("POST", "/channels/20/messages")[0]!.body).toEqual({
+      content: "发吗？",
+      nonce: expect.any(String),
+      enforce_nonce: true,
+      components: [
+        { type: 1, components: [button("发", 1), button("改一下", 2), button("不发", 3), button("明天再说", 4), button("问问 Bob", 5)] },
+        { type: 1, components: [button("先发测试环境", 6), button("取消", 7)] },
+      ],
+    });
+  });
+
+  it("says why choices cannot be buttons past Discord's 25 buttons of 80 characters", async () => {
+    const { channel } = await connect();
+    const many = Array.from({ length: 25 }, (_, index) => `choice ${index + 1}`);
+    expect(channel.buttons("discord:#20", "Which?", many)).toBe(true);
+    expect(channel.buttons("discord:@200", "Which?", ["好".repeat(80), "x".repeat(80)])).toBe(true);
+    const why = "Discord shows at most 25 buttons of at most 80 characters";
+    expect(channel.buttons("discord:#20", "Which?", [...many, "choice 26"])).toBe(why);
+    expect(channel.buttons("discord:#20/501", "Which?", ["ok", "x".repeat(81)])).toBe(why);
+  });
+
+  it("wakes on the first press of a choice with its label, marks it, answers a later press with an ack, and keeps the whole text in the log", async () => {
+    const { fake, channel, gateway, translate, sink } = await connect();
+    const presses = trackPresses(sink);
+    fake.route("POST", "/interactions/(\\d+)/([\\w-]+)/callback", () => undefined);
+    const sql = await openDatabase(":memory:");
+    cleanup.push(() => sql.close());
+    const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+    const apply = async (id: string, raw: unknown) => {
+      await Effect.runPromise(log.addInbox("discord", id, raw));
+      await Effect.runPromise(log.apply("discord", id, await translate(JSON.parse(JSON.stringify(raw)))));
+    };
+    const text = "v2 要发到正式环境吗？\n\n改了 3 处，加了 1 个迁移。";
+
+    const sent = await channel.send("discord:#20", text, "s1", undefined, ["发", "改一下", "不发"]);
+    const loggedText = async () => (await sql.get<{ text: string }>("SELECT text FROM gw_messages WHERE address = ?", sent.message))?.text;
+    await apply("sent:s1", sent.raw);
+    expect(await loggedText()).toBe(text);
+
+    const posted = (sent.raw as { message: ReturnType<typeof message> }).message;
+    const [first] = await gateway([
+      ["INTERACTION_CREATE", componentClick("961", "once:choice:2", posted)],
+      ["INTERACTION_CREATE", { ...componentClick("962", "once:choice:3", posted), member: { ...member(), user: BOB, permissions: "0" } }],
+    ]);
+    await until(() => fake.requested("POST", "/interactions/\\d+/[\\w-]+/callback").length === 2);
+    expect(presses).toEqual([sent.message, sent.message]);
+    expect(await translate(first!.raw)).toMatchObject([
+      { kind: "interaction", message: sent.message, person: { address: "discord:@200", name: "Alice" }, text: 'clicked button "改一下" (custom_id choice:2)' },
+    ]);
+    const mark = fake.requested("POST", "/interactions/961/[\\w-]+/callback")[0]!.body;
+    expect(mark).toEqual({ type: 7, data: { components: [{ type: 1, components: [
+      { type: 2, style: 2, label: "发", custom_id: "once:choice:1", disabled: true },
+      { type: 2, style: 2, label: "✓ 改一下 — Alice", custom_id: "once:choice:2", disabled: true },
+      { type: 2, style: 2, label: "不发", custom_id: "once:choice:3", disabled: true },
+    ] }] } });
+    expect(fake.requested("POST", "/interactions/962/[\\w-]+/callback")[0]!.body).toEqual({ type: 6 });
+
+    for (const edited_timestamp of [null, "2026-11-05T01:05:00.000000+00:00"]) {
+      const [update] = await gateway([["MESSAGE_UPDATE", message({ ...posted, guild_id: "10", channel_type: 0, components: mark.data.components, edited_timestamp })]]);
+      await apply(update!.id, update!.raw);
+      expect(await loggedText()).toBe(text);
+    }
   });
 
   it("makes no event of an autocomplete, which comes at every keystroke, and does not answer it", async () => {

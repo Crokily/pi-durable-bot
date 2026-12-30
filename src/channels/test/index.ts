@@ -15,8 +15,10 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost } from "../../core/channel.ts";
+import { type AutomaticLine, beforePost } from "../../core/channel.ts";
+import type { Choices } from "../../core/choices.ts";
 import { expandHome } from "../../core/env-file.ts";
+import { onceId } from "../../core/forms.ts";
 
 function platformDir(config: ChannelConfig): string {
   if (typeof config.dir !== "string") throw new Error(`channel ${config.id}: "dir" must name the test platform directory`);
@@ -29,7 +31,7 @@ export function validateChannel(config: ChannelConfig): void {
 
 export function createChannel(config: ChannelConfig, env: ChannelEnv, { readOnFirstStart = false } = {}): ChannelAdapter {
   const slow = typeof config.slowPosts === "object" && config.slowPosts !== null ? (config.slowPosts as Record<string, number>) : {};
-  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, slow, readOnFirstStart);
+  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, slow, readOnFirstStart, config.buttons !== false);
 }
 
 export interface PlatformRecord {
@@ -44,6 +46,8 @@ export interface PlatformRecord {
   emoji?: string;
   send_id?: string;
   files?: FileInfo[];
+  choices?: Choices;
+  button?: string;
 }
 
 const POLL_MS = 300;
@@ -61,9 +65,11 @@ class TestChannel implements ChannelAdapter {
   #reading: Promise<void> = Promise.resolve();
   #sink?: ChannelSink;
   readonly working: WorkingSign;
+  readonly buttons?: ChannelAdapter["buttons"];
 
-  constructor(id: string, dir: string, me: string, env: ChannelEnv, slow: Record<string, number>, readOnFirstStart: boolean) {
+  constructor(id: string, dir: string, me: string, env: ChannelEnv, slow: Record<string, number>, readOnFirstStart: boolean, buttons: boolean) {
     this.id = id;
+    if (buttons) this.buttons = () => true;
     this.#readOnFirstStart = readOnFirstStart;
     this.#slow = slow;
     const record = async (type: string, to: Address) => {
@@ -102,10 +108,27 @@ class TestChannel implements ChannelAdapter {
     const { lines, end } = readLines(this.#file, this.#offset);
     for (const { record, at, next } of lines) {
       if (!record) sink.log("a line of platform.jsonl is not a record; skipped", { file: this.#file, offset: at, bytes: next - at - 1 });
-      else await sink.receive(record.id, record);
+      else await this.#receive(sink, record);
       this.#offset = next;
     }
     this.#offset = end;
+  }
+
+  async #receive(sink: ChannelSink, record: PlatformRecord): Promise<void> {
+    if (record.type !== "interaction" || !record.message || onceId(record.button) === undefined) {
+      await sink.receive(record.id, record);
+      return;
+    }
+    const { thread, label } = await this.#pressed(record);
+    const once = { message: this.#message(record.place, record.message), place: this.#place(record.place).address, person: `${this.id}:@${record.person}`, ...thread };
+    if ((await sink.receive(record.id, record, once)) !== "first") return;
+    await this.#append({ type: "update", place: record.place, message: record.message, text: `✓ ${label ?? record.button} — ${record.person}` });
+  }
+
+  async #pressed(press: PlatformRecord): Promise<{ thread?: { thread: Address }; label?: string }> {
+    const on = (await this.#records()).find((each) => each.id === press.message);
+    const label = on?.choices?.find((_, index) => `choice:${index + 1}` === onceId(press.button));
+    return { ...(on?.thread ? { thread: { thread: this.#message(press.place, on.thread) } } : {}), ...(label !== undefined ? { label } : {}) };
   }
 
   owns(address: Address): boolean {
@@ -161,9 +184,13 @@ class TestChannel implements ChannelAdapter {
       case "reaction_added":
       case "reaction_removed":
         return [{ kind: record.type, ...common, ...message, text: `:${record.emoji ?? "?"}:` }];
-      default:
-        return [{ kind: record.type, ...common, ...message, ...(record.text !== undefined ? { text: record.text } : {}) }];
+      case "interaction": {
+        if (record.button === undefined) break;
+        const { thread: on, label } = await this.#pressed(record);
+        return [{ kind: "interaction", ...common, ...message, ...on, text: `clicked button${label !== undefined ? ` "${label}"` : ""} (${onceId(record.button) ?? record.button})` }];
+      }
     }
+    return [{ kind: record.type, ...common, ...message, ...(record.text !== undefined ? { text: record.text } : {}) }];
   }
 
   async #records(): Promise<PlatformRecord[]> {
@@ -188,12 +215,12 @@ class TestChannel implements ChannelAdapter {
     return { place: parsed.place, thread: target?.thread ?? parsed.message };
   }
 
-  async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  async send(to: Address, text: string, sendId: string, _line?: AutomaticLine, choices?: Choices): Promise<SentMessage> {
     const { place, thread } = await beforePost(() => this.#target(to));
     await this.#sink?.sending(this.#place(place).address);
     const slow = this.#slow[text];
     if (slow) await new Promise((resolve) => setTimeout(resolve, slow));
-    const record = await this.#append({ type: "message", place, text, send_id: sendId, ...(thread ? { thread } : {}) });
+    const record = await this.#append({ type: "message", place, text, send_id: sendId, ...(thread ? { thread } : {}), ...(choices ? { choices } : {}) });
     return { message: this.#message(place, record.id), place: this.#place(place).address, raw: record };
   }
 

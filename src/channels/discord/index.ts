@@ -8,9 +8,10 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DiscordFormatConverter } from "@chat-adapter/discord";
 import { convertEmojiPlaceholders, defaultEmojiResolver } from "chat";
-import { ChannelType, Client, ComponentType, DefaultRestOptions, DiscordAPIError, Events, GatewayCloseCodes, GatewayIntentBits, HTTPError, InteractionResponseType, InteractionType, MessageReferenceType, MessageType, REST, type RequestMethod, SimpleShardingStrategy } from "discord.js";
+import { ButtonStyle, ChannelType, Client, ComponentType, DefaultRestOptions, DiscordAPIError, Events, GatewayCloseCodes, GatewayIntentBits, HTTPError, InteractionResponseType, InteractionType, MessageReferenceType, MessageType, REST, type RequestMethod, SimpleShardingStrategy } from "discord.js";
 import type {
   Address,
+  AutomaticLine,
   ButtonPress,
   ChannelAdapter,
   ChannelConfig,
@@ -27,6 +28,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
+import { type Choices, choiceId } from "../../core/choices.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
@@ -116,6 +118,9 @@ const THREADS = new Set<number>([ChannelType.AnnouncementThread, ChannelType.Pub
 const THREAD_PARENTS = new Set<number>([ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum, ChannelType.GuildMedia]);
 const FORUMS = new Set<number>([ChannelType.GuildForum, ChannelType.GuildMedia]);
 const BUTTON_LABEL_MAX = 80;
+/** A message without the components V2 flag has at most 5 action rows, of at most 5 buttons each: https://docs.discord.com/developers/components/reference#legacy-message-component-behavior https://docs.discord.com/developers/components/reference#action-row */
+const ROWS_MAX = 5;
+const BUTTONS_IN_ROW = 5;
 const WRITTEN = new Set<number>([MessageType.Default, MessageType.Reply, MessageType.ChatInputCommand, MessageType.ContextMenuCommand]);
 const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
   [MessageType.ChannelPinnedMessage]: () => "pinned a message",
@@ -1001,15 +1006,21 @@ export class DiscordChannel implements ChannelAdapter {
     return refusal(outgoing(this.id, text));
   }
 
+  buttons(_to: Address, _text: string, choices: Choices): true | string {
+    return choices.length <= ROWS_MAX * BUTTONS_IN_ROW && choices.every((choice) => [...choice].length <= BUTTON_LABEL_MAX)
+      ? true
+      : `Discord shows at most ${ROWS_MAX * BUTTONS_IN_ROW} buttons of at most ${BUTTON_LABEL_MAX} characters`;
+  }
+
   /**
    * With a nonce and enforce_nonce, Discord returns the message the same author sent with that nonce in the past few
    * minutes instead of making a new one: https://docs.discord.com/developers/resources/message#create-message-json/form-params
    */
-  send(to: Address, text: string, sendId: string): Promise<SentMessage> {
-    return explained(this.#send(to, text, sendId));
+  send(to: Address, text: string, sendId: string, _line?: AutomaticLine, choices?: Choices): Promise<SentMessage> {
+    return explained(this.#send(to, text, sendId, choices));
   }
 
-  async #send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  async #send(to: Address, text: string, sendId: string, choices: Choices | undefined): Promise<SentMessage> {
     const content = outgoing(this.id, text);
     const refused = refusal(content);
     if (refused) throw new NotSent(refused);
@@ -1023,6 +1034,7 @@ export class DiscordChannel implements ChannelAdapter {
           nonce: createHash("sha256").update(sendId).digest("base64url").slice(0, 25),
           enforce_nonce: true,
           ...(target.reply ? { message_reference: { message_id: target.reply } } : {}),
+          ...(choices ? { components: choiceRows(choices) } : {}),
         },
       });
     const message = (await posting.run(tries, () => explained(post())).catch((error: unknown) => {
@@ -1155,6 +1167,14 @@ function answeredComponents(d: any): unknown[] {
     return part;
   };
   return d.message.components.map(mark);
+}
+
+function choiceRows(choices: Choices): unknown[] {
+  const buttons = choices.map((label, index) => ({ type: ComponentType.Button, style: ButtonStyle.Secondary, label, custom_id: choiceId(index) }));
+  return Array.from({ length: Math.ceil(buttons.length / BUTTONS_IN_ROW) }, (_, row) => ({
+    type: ComponentType.ActionRow,
+    components: buttons.slice(row * BUTTONS_IN_ROW, (row + 1) * BUTTONS_IN_ROW),
+  }));
 }
 
 const withoutLists = (d: Record<string, unknown>) => Object.fromEntries(Object.entries(d).filter(([, value]) => !Array.isArray(value)));

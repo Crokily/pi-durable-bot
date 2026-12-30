@@ -310,6 +310,7 @@ export class FakeSlack {
           bot_profile: { id: BOT.bot_id, app_id: BOT.app_id, user_id: BOT.user_id, name: BOT.user, deleted: false, team_id: BOT.team_id },
           ...(params.thread_ts ? { thread_ts: params.thread_ts, parent_user_id: this.#messages.get(channel)?.find((root) => root.ts === params.thread_ts)?.user } : {}),
           ...(params.metadata ? { metadata: JSON.parse(params.metadata) } : {}),
+          ...(params.blocks ? { blocks: JSON.parse(params.blocks) } : {}),
         });
         return { ok: true, channel, ts, message };
       }
@@ -317,6 +318,7 @@ export class FakeSlack {
         const message = this.#messages.get(params.channel ?? "")?.find((candidate) => candidate.ts === params.ts);
         if (!message) return { ok: false, error: "message_not_found" };
         message.text = params.markdown_text ?? params.text ?? message.text;
+        if (params.blocks) message.blocks = JSON.parse(params.blocks);
         message.edited = { user: BOT.user_id, ts: `${Math.floor(Date.now() / 1000)}.000000` };
         return { ok: true, channel: params.channel, ts: params.ts, text: message.text, message };
       }

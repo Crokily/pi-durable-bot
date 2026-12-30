@@ -44,7 +44,7 @@ import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit"
 import { type SqliteDatabase, SqliteStorage, type SqliteValue } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type BashExecution, createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { bool, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { arr, bool, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { TelemetryCarrier, TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import {
   age,
@@ -77,6 +77,7 @@ import {
 import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfApp } from "./app-calls.ts";
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
+import type { Choices, ChoicesSent } from "../core/choices.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { carriesOn, endedBy } from "../core/outage.ts";
 import { SQLITE, sqliteErrorIn } from "../core/sql.ts";
@@ -121,7 +122,7 @@ interface Stop {
 }
 
 interface AgentActions {
-  send(to: string, text: string, sendId: string, trace?: TelemetrySpan): Promise<{ message: string; recovered?: boolean; repeated?: boolean }>;
+  send(to: string, text: string, sendId: string, trace?: TelemetrySpan, choices?: Choices): Promise<{ message: string; recovered?: boolean; repeated?: boolean; choices?: ChoicesSent }>;
   react(message: string, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void>;
   call(channel: string, method: string, params: Record<string, unknown>, trace?: TelemetrySpan): Promise<unknown>;
 }
@@ -451,12 +452,15 @@ export class Agent {
         description:
           "Say something in a channel. to: a place, thread, message or person address, copied from a wake message or the log. " +
           "A place gets a new message; a thread or message gets a reply in that thread; a person gets a DM. text: Markdown; " +
-          "write <person address> to mention someone. Sent once, also across restarts; when the outcome is not known, the error says so. Returns the new message's address.",
-        parameters: obj({ to: str(), text: str() }, { open: true }),
+          "write <person address> to mention someone. choices: short answers shown as buttons under the message, one press each; the first press wakes you with the choice " +
+          "and who chose it, and Pots marks the message with it. Where the chat app shows no buttons for them, they go at the end of the text as a numbered list. " +
+          "Sent once, also across restarts; when the outcome is not known, the error says so. Returns the new message's address, and how the choices went.",
+        parameters: obj({ to: str(), text: str(), choices: opt(arr(str())) }, { open: true }),
         replay: "safe",
         execute: async (args, api, call) => {
-          const sent = await actions.send(args.to, args.text, `tool:${api.taskId}`, call.telemetry);
-          return { output: text(`sent: ${sent.message}${sent.recovered ? " (found after a restart, not sent again)" : ""}`) };
+          const sent = await actions.send(args.to, args.text, `tool:${api.taskId}`, call.telemetry, args.choices);
+          const shown = !sent.choices ? "" : sent.choices.as === "buttons" ? " (choices as buttons)" : ` (choices as a numbered list at the end of the text: ${sent.choices.why})`;
+          return { output: text(`sent: ${sent.message}${shown}${sent.recovered ? " (found after a restart, not sent again)" : ""}`) };
         },
       }),
       defineTool({

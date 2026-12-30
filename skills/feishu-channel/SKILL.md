@@ -76,7 +76,7 @@ The IDs are in the addresses (`feishu:#<chat ID>/<message ID>`, `feishu:@<open I
 
 ## Cards, buttons, forms and clicks
 
-A card is a message with `msg_type` `interactive`, whose `content` is card JSON 2.0 as a string ([reference](https://open.feishu.cn/document/feishu-cards/card-json-v2-structure)). A button that sends you a click has a `callback` behavior with a `value` you choose:
+In a chat, `send` posts its `choices`, a few short answers to a question, as single-use buttons on a card with the text (below). For any other card, post it yourself with `call`. A card is a message with `msg_type` `interactive`, whose `content` is card JSON 2.0 as a string ([reference](https://open.feishu.cn/document/feishu-cards/card-json-v2-structure)). A button that sends you a click has a `callback` behavior with a `value` you choose:
 
 `call feishu POST /open-apis/im/v1/messages?receive_id_type=chat_id {"receive_id": "oc_…", "msg_type": "interactive", "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true},\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"Where should I deploy 4.2?\"}},\"body\":{\"elements\":[{\"tag\":\"button\",\"text\":{\"tag\":\"plain_text\",\"content\":\"Test\"},\"type\":\"primary\",\"behaviors\":[{\"type\":\"callback\",\"value\":{\"deploy\":\"test\"}}]}]}}"}`
 

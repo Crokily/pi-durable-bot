@@ -70,7 +70,7 @@ When someone uses a slash command or a button of the app, you get a `command` or
 
 ## Buttons, forms, tables and clicks
 
-`send` posts Markdown text. For buttons, menus and tables, post the message yourself with `call` and Slack's [Block Kit](https://docs.slack.dev/block-kit/): method `chat.postMessage` ([reference](https://docs.slack.dev/reference/methods/chat.postMessage)), params `channel`, `blocks`, and a short `text`, which Slack shows in notifications. Add `thread_ts` to post in a thread. Leave out `markdown_text`: Slack does not take it with `blocks`. Put Markdown in a `markdown` block instead, with `**bold**`, as in `send`. Do not write text as `mrkdwn` in a `section` block: Slack's older mrkdwn does not make `*bold*` that touches Chinese, Japanese or Korean characters, and shows the asterisks.
+`send` posts Markdown text, and its `choices`, a few short answers to a question, as single-use buttons under it (below). For other buttons, menus and tables, post the message yourself with `call` and Slack's [Block Kit](https://docs.slack.dev/block-kit/): method `chat.postMessage` ([reference](https://docs.slack.dev/reference/methods/chat.postMessage)), params `channel`, `blocks`, and a short `text`, which Slack shows in notifications. Add `thread_ts` to post in a thread. Leave out `markdown_text`: Slack does not take it with `blocks`. Put Markdown in a `markdown` block instead, with `**bold**`, as in `send`. Do not write text as `mrkdwn` in a `section` block: Slack's older mrkdwn does not make `*bold*` that touches Chinese, Japanese or Korean characters, and shows the asterisks.
 
 ```json
 {

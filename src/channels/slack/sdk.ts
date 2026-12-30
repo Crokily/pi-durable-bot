@@ -9,6 +9,7 @@ import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 import type { ConnectionChange } from "../../core/channel.ts";
+import { type Choices, choiceId } from "../../core/choices.ts";
 import { FLOW, type MarkdownNode } from "../markdown.ts";
 
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
@@ -30,6 +31,45 @@ const endQuotes = (mrkdwn: string): string =>
     .split("```")
     .map((text, i) => (i % 2 ? text : text.replace(LAST_LINE_OF_QUOTE, "$1\n")))
     .join("```");
+
+interface ParsedNode {
+  type: string;
+  ordered?: boolean;
+  start?: number | null;
+  spread?: boolean;
+  position?: { start: { line: number; offset?: number }; end: { line: number } };
+  children?: ParsedNode[];
+}
+
+/**
+ * Slack's mrkdwn has no lists, so a number in it is text, shown as written (https://docs.slack.dev/messaging/formatting-message-text/).
+ * A Markdown list numbers its items on from the first one's (https://spec.commonmark.org/0.31.2/#start-number), so an item whose number does not follow goes in a new list.
+ */
+function keepNumbers(node: ParsedNode, source: string): void {
+  if (!node.children) return;
+  node.children = node.children.flatMap((child) => {
+    keepNumbers(child, source);
+    return child.type === "list" && child.ordered ? listsByNumber(child, source) : [child];
+  });
+}
+
+function listsByNumber(list: ParsedNode, source: string): ParsedNode[] {
+  const items = list.children ?? [];
+  const numbers = items.map((item) => Number(/^\d+/.exec(source.slice(item.position?.start.offset ?? source.length))?.[0]));
+  if (numbers.some(Number.isNaN)) return [list];
+  const lists: ParsedNode[] = [];
+  items.forEach((item, i) => {
+    const last = lists.at(-1);
+    if (last && numbers[i] === numbers[i - 1]! + 1) last.children!.push(item);
+    else lists.push({ ...list, start: numbers[i]!, children: [item] });
+  });
+  if (lists.length === 1) return [list];
+  for (const each of lists) {
+    const kept = each.children!;
+    each.spread = kept.some((item, i) => item.spread || (i > 0 && item.position!.start.line > kept[i - 1]!.position!.end.line + 1));
+  }
+  return lists;
+}
 
 interface RunSide {
   marker: string;
@@ -114,6 +154,20 @@ export function keepEmphasis(markdown: string): string {
   return reading(markdownReader.parse(sent) as MarkdownNode) === reading(written) ? bom + sent : markdown;
 }
 
+const BESIDE_THE_TEXT = new Set(["actions", "context"]);
+const NO_ITEMS = { type: "rich_text", elements: [{ type: "rich_text_list", elements: [] }] };
+
+/**
+ * Slack keeps the text of a message posted with blocks with its line breaks as spaces, and its rich_text as shown (https://github.com/Crokily/pi-durable-bot/pull/444).
+ * The SDK reads rich_text only with a list in it, else the text: https://github.com/vercel/chat/blob/ae7c5ccb897cbd5e853883a3faaf928a4713c914/packages/adapter-slack/src/rich-text.ts#L79-L97
+ */
+function bodyInRichText(event: SlackEvent): SlackEvent {
+  const blocks = event.blocks ?? [];
+  const rich = blocks.filter((block) => block.type === "rich_text");
+  if (!rich.length || rich.length === blocks.length || !blocks.every((block) => block.type === "rich_text" || BESIDE_THE_TEXT.has(block.type))) return event;
+  return { ...event, blocks: [...rich, NO_ITEMS] };
+}
+
 const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payload: { send_id: string } }>();
 const posting = new AsyncLocalStorage<{ left: boolean }>();
 
@@ -171,8 +225,12 @@ export class GatewaySlackAdapter extends SlackAdapter {
     // The SDK's finalize turns bare @names into <@name>, then emoji placeholders: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L346-L348
     (this.formatConverter as unknown as { finalize(text: string): string }).finalize = (text) => convertEmojiPlaceholders(text, "slack");
     // The SDK reads a message's mrkdwn as Markdown, then parses it: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L225-L227
-    (this.formatConverter as unknown as { toAst(mrkdwn: string): Message<unknown>["formatted"] }).toAst = (mrkdwn) =>
-      markdownReader.parse(slackMrkdwnToMarkdown(endQuotes(mrkdwn))) as Message<unknown>["formatted"];
+    (this.formatConverter as unknown as { toAst(mrkdwn: string): Message<unknown>["formatted"] }).toAst = (mrkdwn) => {
+      const markdown = slackMrkdwnToMarkdown(endQuotes(mrkdwn));
+      const ast = markdownReader.parse(markdown);
+      keepNumbers(ast as ParsedNode, markdown);
+      return ast as Message<unknown>["formatted"];
+    };
     const side = this as unknown as SocketSide;
     const transport = side.socketTransportOptions.bind(this);
     side.socketTransportOptions = () => ({ clientOptions: { ...transport().clientOptions, timeout: config?.webClientOptions?.timeout, retryConfig: { retries: 0 } } });
@@ -260,8 +318,24 @@ export class GatewaySlackAdapter extends SlackAdapter {
     return asPost({ left: false }, () => pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, () => this.postMessage(threadId, { markdown })));
   }
 
+  /** Slack takes markdown_text without blocks only, so the text goes in a markdown block: https://docs.slack.dev/reference/block-kit/blocks/markdown-block */
+  postWithButtons(threadId: string, channel: string, threadTs: string | undefined, markdown: string, choices: Choices, sendId: string) {
+    const blocks = [
+      { type: "markdown", text: convertEmojiPlaceholders(markdown, "slack") },
+      { type: "actions", elements: choices.map((label, index) => ({ type: "button", action_id: choiceId(index), text: { type: "plain_text", text: label, emoji: true } })) },
+    ];
+    const text = this.formatConverter.toResponseUrlText({ markdown });
+    return asPost({ left: false }, () =>
+      pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, async () => {
+        const options = { channel, ...(threadTs ? { thread_ts: threadTs } : {}), text, blocks, unfurl_links: false, unfurl_media: false };
+        const result = await this._client.chat.postMessage(await this.withToken(options));
+        return { id: result.ts!, threadId, raw: result };
+      }),
+    );
+  }
+
   translate(event: SlackEvent): Promise<Message<unknown>> {
-    return this.parseSlackMessage(event, this.encodeThreadId({ channel: event.channel ?? "", threadTs: event.thread_ts ?? event.ts ?? "" }));
+    return this.parseSlackMessage(bodyInRichText(event), this.encodeThreadId({ channel: event.channel ?? "", threadTs: event.thread_ts ?? event.ts ?? "" }));
   }
 
   threadIdFor(channel: string, threadTs?: string): string {

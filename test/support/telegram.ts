@@ -46,6 +46,7 @@ export async function fakeTelegram() {
             ...(params.message_thread_id ? { message_thread_id: params.message_thread_id, is_topic_message: true } : {}),
             ...(reply ? { reply_to_message: { message_id: reply, chat: { id: chat, type: "supergroup" }, date: 1793080300, text: "earlier" } } : {}),
             text: params.text ?? params.rich_message?.markdown,
+            ...(params.reply_markup ? { reply_markup: params.reply_markup } : {}),
           },
         };
       }

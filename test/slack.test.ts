@@ -369,6 +369,40 @@ describe("buttons and forms", () => {
     expect(await channel.translate(events[0]!.raw)).toMatchObject([{ text: 'clicked button "Test" (action_id deploy:test, value test)', raw: { actions: [test] } }]);
   });
 
+  it("posts a bot's choices as single-use buttons under its text; the first press names the choice and marks the message", async () => {
+    const { fake, channel, events, sink } = await connect();
+    const presses = trackPresses(sink);
+    const text = "**要你定的只有一件**：发不发？\n\n1. 先看 <slack:@U0BOB> 的[页面](https://pots.sh/p)\n2. 再回我";
+    const sent = await channel.send("slack:#C0GENERAL", text, "tool:1", undefined, ["发", "改一下", "不发"]);
+    const posted = fake.called("chat.postMessage").at(-1)!.params;
+    const body = { type: "markdown", text: "**要你定的只有一件**：发不发？\n\n1. 先看 <@U0BOB> 的[页面](https://pots.sh/p)\n2. 再回我" };
+    const choice = (n: number, label: string) => ({ type: "button", action_id: `once:choice:${n}`, text: { type: "plain_text", text: label, emoji: true } });
+    expect(JSON.parse(posted.blocks!)).toEqual([body, { type: "actions", elements: [choice(1, "发"), choice(2, "改一下"), choice(3, "不发")] }]);
+    expect(posted).toMatchObject({ channel: GENERAL.id, metadata: JSON.stringify({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: "tool:1" } }) });
+    expect(await channel.translate(JSON.parse(JSON.stringify(sent.raw)))).toMatchObject([{ kind: "message", message: sent.message, sendId: "tool:1" }]);
+
+    const original = (sent.raw as { message: Record<string, any> }).message;
+    const press = (label: string, n: number) => fake.send("interactive", { ...click([{ ...button(`once:choice:${n}`, label), block_id: "x" }]), container: { type: "message", message_ts: original.ts, channel_id: GENERAL.id, is_ephemeral: false }, message: original });
+    const first = press("改一下", 2);
+    await until(() => fake.acked(first) && fake.called("chat.update").length === 1);
+    const second = press("不发", 3);
+    await until(() => fake.acked(second));
+    expect(presses).toEqual([sent.message, sent.message]);
+    expect(fake.called("chat.update")).toHaveLength(1);
+    expect(JSON.parse(fake.called("chat.update")[0]!.params.blocks!)).toEqual([body, { type: "context", elements: [{ type: "plain_text", text: "✓ 改一下 —" }, { type: "mrkdwn", text: "<@U0ALICE>" }] }]);
+    expect(await channel.translate(events[0]!.raw)).toMatchObject([{ kind: "interaction", message: sent.message, person: { address: "slack:@U0ALICE" }, text: 'clicked button "改一下" (action_id choice:2)' }]);
+  });
+
+  it("says why it cannot show choices as buttons: more than 25, or one over 75 characters", async () => {
+    const { channel } = await connect();
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `choice ${i + 1}`);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", many(25))).toBe(true);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", ["发", "好".repeat(75)])).toBe(true);
+    const why = "Slack shows at most 25 buttons of at most 75 characters";
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", many(26))).toBe(why);
+    expect(channel.buttons!("slack:#C0GENERAL", "Which?", ["发", "好".repeat(76)])).toBe(why);
+  });
+
   it("says which button was clicked or what was chosen in a menu, and opens no form", async () => {
     const { fake, channel, events } = await connect();
     const sent = fake.send("interactive", click([button("deploy:test", "Test environment", "test")]));
@@ -795,6 +829,65 @@ describe("translate", () => {
     expect(await receive(message({ ts: "1793080262.000100", subtype: "bot_message", user: undefined, bot_id: "B0CI", username: "CI", text: "build failed" }))).toMatchObject([
       { kind: "message", person: { address: "slack:@B0CI", name: "CI", bot: true }, fromMe: false, text: "build failed" },
     ]);
+  });
+
+  it("logs its own message with buttons, also after the mark, with the text that Slack shows, as the same message without buttons", async () => {
+    const { receive } = await connect();
+    const own = { user: "UBOT", bot_id: "BBOT", app_id: "A0TEST", bot_profile: { id: "BBOT", app_id: "A0TEST", user_id: "UBOT", name: "pots" } };
+    const text = (...parts: string[]) => parts.map((part) => ({ type: "text", text: part }));
+    const code = { type: "rich_text_preformatted", elements: text("cd project\nnpm test"), language: "sh" };
+    const bodies = [
+      {
+        markdown: "Which run?\n\n```sh\ncd project\nnpm test\n```\n\nSecond paragraph\nwith a break.",
+        slackText: "Which run?\n\n```cd project\nnpm test```\nSecond paragraph\nwith a break.",
+        rich: [{ type: "rich_text_section", elements: text("Which run?", "\n\n") }, code, { type: "rich_text_section", elements: text("\n", "Second paragraph", "\n", "with a break.") }],
+        logged: "Which run?\n\n```\ncd project\nnpm test\n```\n\nSecond paragraph\nwith a break.",
+      },
+      {
+        markdown: "Which run?\n\n```sh\ncd project\nnpm test\n```\n\n1. Dry run only\n2. Don’t deploy",
+        slackText: "Which run?\n\n```cd project\nnpm test```\n1. Dry run only\n2. Don’t deploy",
+        rich: [
+          { type: "rich_text_section", elements: text("Which run?", "\n\n") },
+          code,
+          { type: "rich_text_section", elements: text("\n") },
+          { type: "rich_text_list", style: "ordered", indent: 0, elements: ["Dry run only", "Don’t deploy"].map((item) => ({ type: "rich_text_section", elements: text(item) })) },
+        ],
+        logged: "Which run?\n\n```\ncd project\nnpm test\n```\n\n1. Dry run only\n2. Don’t deploy",
+      },
+    ];
+    const buttons = { type: "actions", block_id: "a", elements: [{ type: "button", action_id: "once:choice:1", text: { type: "plain_text", text: "Yes", emoji: true } }] };
+    const mark = { type: "context", block_id: "m", elements: [{ type: "plain_text", text: "✓ Yes —" }, { type: "mrkdwn", text: "<@U0ALICE>" }] };
+    for (const [i, body] of bodies.entries()) {
+      const ts = (n: number) => `179308027${i}.00010${n}`;
+      const rich = { type: "rich_text", block_id: "r", elements: body.rich };
+      const flattened = body.markdown.replaceAll("\n", " ");
+      const [plain] = await receive(message({ ...own, ts: ts(0), text: body.slackText, blocks: [rich] }));
+      const [withButtons] = await receive(message({ ...own, ts: ts(1), text: flattened, blocks: [rich, buttons] }));
+      const marked = { ...own, ts: ts(1), text: flattened, blocks: [rich, mark], edited: { user: "UBOT", ts: ts(2) } };
+      const [edit] = await receive(message({ subtype: "message_changed", hidden: true, ts: ts(3), message: marked, previous_message: { ...own, ts: ts(1), text: flattened, blocks: [rich, buttons] } }));
+      expect([plain!.text, withButtons!.text, edit!.text]).toEqual([body.logged, body.logged, body.logged]);
+    }
+  });
+
+  it("logs two numbered lists in a row as two, with the numbers Slack shows", async () => {
+    const { receive } = await connect();
+    const items = (...labels: string[]) => ({ type: "rich_text_list", style: "ordered", indent: 0, elements: labels.map((label) => ({ type: "rich_text_section", elements: [{ type: "text", text: label }] })) });
+    const blocks = [
+      {
+        type: "rich_text",
+        block_id: "r",
+        elements: [
+          { type: "rich_text_section", elements: [{ type: "text", text: "First list:" }, { type: "text", text: "\n\n" }] },
+          items("Check status", "Check the diff"),
+          { type: "rich_text_section", elements: [{ type: "text", text: "\n" }] },
+          items("A long answer", "No"),
+        ],
+      },
+    ];
+    const [lists] = await receive(message({ user: "UBOT", bot_id: "BBOT", text: "First list:\n\n1. Check status\n2. Check the diff\n1. A long answer\n2. No", blocks }));
+    expect(lists!.text).toBe("First list:\n\n1. Check status\n2. Check the diff\n\n1) A long answer\n2) No");
+    const [typed] = await receive(message({ ts: "1793080261.000100", text: "Steps:\n1. one\n2. two\n\n1. again\n3. three" }));
+    expect(typed!.text).toBe("Steps:\n\n1. one\n2. two\n\n1) again\n\n3. three");
   });
 
   it("gives the files of a message, and downloads them with the token only from Slack's file host", async () => {

@@ -27,6 +27,7 @@ import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, UnmadeChannel, validateChannel, validateWakeFrom } from "../channels/load.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
+import type { Choices } from "../core/choices.ts";
 import { answerDue } from "../core/download.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
@@ -665,7 +666,7 @@ export class Bot implements WakeTarget {
       places: () => (bot ? bot.#runPlaces() : []),
       commandEnded: (record, restarted) => self().#deliverCommandEnded(record, restarted),
       actions: {
-        send: (to, text, sendId, trace) => self().send(to, text, sendId, trace),
+        send: (to, text, sendId, trace, choices) => self().send(to, text, sendId, trace, choices),
         react: (message, emoji, remove, trace) => self().react(message, emoji, remove, trace),
         call: (channel, method, params, trace) => self().call(channel, method, params, trace),
       },
@@ -1441,10 +1442,10 @@ export class Bot implements WakeTarget {
     }
   }
 
-  async send(to: Address, text: string, sendId: string, trace?: TelemetrySpan) {
+  async send(to: Address, text: string, sendId: string, trace?: TelemetrySpan, choices?: Choices) {
     if (LINE_ID.test(sendId)) throw new Error(`send ID ${JSON.stringify(sendId)}: IDs that start with stuck:, paused:, ended: or unchecked: are Pots' own lines`);
     const started = Date.now();
-    const sent = await this.#gateway.send(sendId, to, text, this.#answers(), trace);
+    const sent = await this.#gateway.send(sendId, to, text, this.#answers(), trace, choices);
     this.#touch(sent.place);
     if (sent.place && !showsWork(this.#gateway, sent.place)) this.#answered(sent.place, (typing) => typing.wanted <= started);
     return sent;
@@ -1607,8 +1608,11 @@ export class Bot implements WakeTarget {
     };
     const optional = (value: unknown) => (typeof value === "string" && value ? value : undefined);
     return {
-      "POST /send": async (body: Record<string, unknown>) =>
-        this.send(text(body.to, "to"), text(body.text, "text"), typeof body.id === "string" && body.id ? body.id : `cli:${randomUUID()}`),
+      "POST /send": async (body: Record<string, unknown>) => {
+        if (body.choices !== undefined && !Array.isArray(body.choices)) throw new Error('"choices" must be a list');
+        const id = typeof body.id === "string" && body.id ? body.id : `cli:${randomUUID()}`;
+        return this.send(text(body.to, "to"), text(body.text, "text"), id, undefined, body.choices as Choices | undefined);
+      },
       "POST /react": async (body: Record<string, unknown>) => {
         await this.react(text(body.message, "message"), text(body.emoji, "emoji"), body.remove === true);
         return "ok";

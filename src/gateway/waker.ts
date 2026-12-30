@@ -436,7 +436,7 @@ export class Waker extends Context.Service<
           }
           const earlier = events[0]!.place_kind === "document" ? yield* earlierInThreads(events, messages) : new Map<number, LoggedMessage[]>();
           const wakeEvents = events.map((event, index): WakeEvent => toWakeEvent(event, messages, threadNames, receipts, files[index]!, earlier.get(event.id)));
-          const quoted = new Set(wakeEvents.flatMap((event) => [event.replyTo?.message, event.threadStart && event.thread]));
+          const quoted = new Set(wakeEvents.flatMap((event) => [event.replyTo?.message, event.threadStart && event.thread, event.on && event.message]));
           const own = newReceipts
             .filter((message) => !quoted.has(message))
             .map((message): OwnMessage => ({ message, ...(messages.get(message)?.text ? { text: messages.get(message)!.text } : {}), receipts: receipts.get(message)! }));
@@ -640,6 +640,7 @@ function toWakeEvent(
     ...(earlier.length ? { earlier: earlier.map((m) => ({ ...shownMessage(m, receipts), at: m.at })) } : {}),
     ...(quote ? { quote } : {}),
     ...(logged?.reply_to ? { replyTo: { message: logged.reply_to, ...(answered ? shownMessage(answered, receipts) : {}) } } : {}),
+    ...(logged && ANSWER_KINDS.has(event.kind) ? { on: shownMessage(logged, receipts) } : {}),
     ...(files.length ? { files } : {}),
   };
 }

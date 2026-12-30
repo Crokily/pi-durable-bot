@@ -71,7 +71,7 @@ ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by defa
 
 # Command line
 - The command line pots does what send, react and call do, and also handles timed wakes, routines, page links, forms, turning the page and context use. Your scripts and scheduled jobs can use it too:
-  pots send <address> <text, or - to read stdin> [--id <send ID>]   a send ID is sent only once; use the same ID when you redo
+  pots send <address> <text, or - to read stdin> [--id <send ID>] [--choice <short answer>]...   a send ID is sent only once; use the same ID when you redo. --choice: as choices of send
   pots react <message address> <emoji> [--remove]
   pots call <channel> <method> [JSON params, or -]
   pots wake --in 30m | --at "2026-10-28 09:00" [--note <text>] [--from <name>] [--id <ID>]   timed wake; with no time it is now
@@ -375,6 +375,7 @@ function renderEvent(event: WakeEvent, inCall: boolean): string {
   const answered = event.replyTo;
   if (answered?.text !== undefined) lines.push(block(`Reply to ${author(answered)}, message ${answered.message}${since(answered)}`, answered.text));
   else if (answered) lines.push(`  Reply to message ${answered.message}, which the log does not have`);
+  if (event.on) lines.push(block(`On the message, by ${author(event.on)}${since(event.on)}`, event.on.text));
   if (event.text !== undefined) lines.push(block("Text", event.text));
   if (event.data !== undefined) lines.push(block(`Data (raw of event ${event.id} in gw_events)`, event.data));
   for (const file of event.files ?? []) lines.push(renderFile(file));

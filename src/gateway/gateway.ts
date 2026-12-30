@@ -1,6 +1,7 @@
 import { Context, Effect, FiberSet, Layer, ManagedRuntime, Option } from "effect";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import type { Address, ChannelAdapter } from "../core/channel.ts";
+import type { Choices } from "../core/choices.ts";
 import type { Sql } from "../core/sql.ts";
 import type { Delivered, WakeTarget } from "../core/wake.ts";
 import { Channels, type CoreSink, type DownChannel, platform } from "./channels.ts";
@@ -199,9 +200,9 @@ export class Gateway {
     );
   }
 
-  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan): Promise<SendResult> {
+  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan, choices?: Choices): Promise<SendResult> {
     const parent = this.telemetry.spanOf(trace);
-    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent));
+    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent, choices));
   }
 
   postLine(notice: OutageNotice, wakes: readonly string[] = []): Promise<void> {

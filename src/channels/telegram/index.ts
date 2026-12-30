@@ -8,6 +8,7 @@ import type { TelegramCallbackQuery, TelegramChat, TelegramMessage, TelegramMess
 import { defaultEmojiResolver, markdownToPlainText } from "chat";
 import type {
   Address,
+  AutomaticLine,
   ChannelAdapter,
   ChannelConfig,
   ChannelEnv,
@@ -20,6 +21,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { beforePost, nestedOf, NotSent, quietLogger } from "../../core/channel.ts";
+import { type Choices, choiceId } from "../../core/choices.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
@@ -27,8 +29,10 @@ import { download } from "../../core/request.ts";
 import { ask } from "../ask.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
+type Keyboard = { text?: string; callback_data?: string }[][];
+
 type TgMessage = TelegramMessage & {
-  reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] };
+  reply_markup?: { inline_keyboard?: Keyboard };
   reply_to_message?: TgMessage;
   new_chat_members?: TelegramUser[];
   left_chat_member?: TelegramUser;
@@ -105,6 +109,10 @@ interface TgFile {
 const MAX_RICH = 32768;
 /** sendMessage text: 1-4096 characters after entities parsing (https://core.telegram.org/bots/api#sendmessage). */
 const MAX_TEXT = 4096;
+/** Up to 100 buttons, and up to 10 KB of markup data, in one message (https://limits.tginfo.me/en); past that Telegram answers REPLY_MARKUP_TOO_LONG (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L122-L123). */
+const MAX_BUTTONS = 100;
+const MAX_MARKUP_BYTES = 10_000;
+const ONE_ROW = { buttons: 3, characters: 12 };
 /** message_reaction comes only when allowed_updates names it, and only in chats where the bot is an admin (https://core.telegram.org/bots/api#update). */
 const UPDATES = ["message", "edited_message", "channel_post", "edited_channel_post", "message_reaction", "my_chat_member", "callback_query"];
 const POLL_SECONDS = 50;
@@ -266,17 +274,33 @@ class TelegramChannel implements ChannelAdapter {
       sink.log("button press not answered", { error: error instanceof Error ? error.message : String(error) }),
     );
     if (first && query.message) {
-      const message = query.message;
-      const label = buttonLabel(query);
-      const name = fullName(query.from) || (query.from.username ? `@${query.from.username}` : String(query.from.id));
-      const keyboard = message.reply_markup?.inline_keyboard ?? [];
-      const kept = keyboard.map((row) => row.filter((button) => onceId(button.callback_data) === undefined)).filter((row) => row.length);
-      const answer = { text: `✓ ${label} — ${name}`, style: "primary", disabled: {} };
-      if (label !== undefined) kept.push([answer]);
-      void this.call("editMessageReplyMarkup", { chat_id: message.chat.id, message_id: message.message_id, reply_markup: { inline_keyboard: kept } }).catch((error: unknown) =>
+      void this.#mark(query, query.message).catch((error: unknown) =>
         sink.log("one-shot keyboard not cleared", { error: error instanceof Error ? error.message : String(error) }),
       );
     }
+  }
+
+  async #mark(query: NonNullable<Update["callback_query"]>, message: TgMessage): Promise<void> {
+    const keyboard = await this.#keyboardOf(query);
+    const label = labelIn(keyboard, query.data);
+    const name = fullName(query.from) || (query.from.username ? `@${query.from.username}` : String(query.from.id));
+    const kept = keyboard.map((row) => row.filter((button) => onceId(button.callback_data) === undefined)).filter((row) => row.length);
+    const answer = { text: `✓ ${label} — ${name}`, style: "primary", disabled: {} };
+    if (label !== undefined) kept.push([answer]);
+    await this.call("editMessageReplyMarkup", { chat_id: message.chat.id, message_id: message.message_id, reply_markup: { inline_keyboard: kept } });
+  }
+
+  /**
+   * A callback query's message can be an InaccessibleMessage, with no keyboard (https://core.telegram.org/bots/api#inaccessiblemessage);
+   * the bot's own message in the log still has it.
+   */
+  async #keyboardOf(query: NonNullable<Update["callback_query"]>): Promise<Keyboard> {
+    const m = query.message;
+    const shown = m?.reply_markup?.inline_keyboard ?? [];
+    if (!m || !this.#sink || query.data === undefined || labelIn(shown, query.data) !== undefined) return shown;
+    const own = await this.#sink.logged(this.message(String(m.chat.id), m.message_id), "own").catch(() => []);
+    const logged = own.map((raw) => (raw as TgMessage | null)?.reply_markup?.inline_keyboard ?? []);
+    return logged.find((keyboard) => labelIn(keyboard, query.data) !== undefined) ?? shown;
   }
 
   owns(address: Address): boolean {
@@ -322,7 +346,7 @@ class TelegramChannel implements ChannelAdapter {
     if (edited) return [this.#message("edit", edited)];
     if (raw.message_reaction) return this.#reactions(raw.message_reaction);
     if (raw.my_chat_member) return this.#membership(raw.my_chat_member);
-    if (raw.callback_query) return [this.#interaction(raw.callback_query, receivedAt)];
+    if (raw.callback_query) return [await this.#interaction(raw.callback_query, receivedAt)];
     const [name = "update", update] = Object.entries(raw).find(([key]) => key !== "update_id") ?? [];
     return [this.#other("other", name, update, receivedAt)];
   }
@@ -554,11 +578,11 @@ class TelegramChannel implements ChannelAdapter {
     };
   }
 
-  #interaction(query: NonNullable<Update["callback_query"]>, at: number): Happening {
+  async #interaction(query: NonNullable<Update["callback_query"]>, at: number): Promise<Happening> {
     const m = query.message;
     if (m) this.#learnTopics(m);
     const thread = m ? this.#threadOf(m) : undefined;
-    const label = buttonLabel(query);
+    const label = labelIn(await this.#keyboardOf(query), query.data);
     const data = onceId(query.data) ?? query.data;
     const button = `button${label !== undefined ? ` "${label}"` : ""} (callback_data ${data ?? "none"})`;
     return {
@@ -601,7 +625,13 @@ class TelegramChannel implements ChannelAdapter {
     return tooLong(richLength(this.#outgoing(text)), MAX_RICH);
   }
 
-  async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  buttons(_to: Address, _text: string, choices: Choices): true | string {
+    if (choices.length > MAX_BUTTONS) return `Telegram shows at most ${MAX_BUTTONS} buttons under a message`;
+    const bytes = Buffer.byteLength(JSON.stringify(keyboard(choices)));
+    return bytes > MAX_MARKUP_BYTES ? `Telegram takes at most ${MAX_MARKUP_BYTES / 1000} KB of buttons under a message, and these come to ${(bytes / 1000).toFixed(1)} KB` : true;
+  }
+
+  async send(to: Address, text: string, sendId: string, _line?: AutomaticLine, choices?: Choices): Promise<SentMessage> {
     const target = await beforePost(() => this.#target(to));
     await this.#lookUp(text, target.chat);
     const markdown = this.#outgoing(text);
@@ -611,6 +641,7 @@ class TelegramChannel implements ChannelAdapter {
       chat_id: target.chat,
       ...inTopic(target.topic),
       ...(target.reply ? { reply_parameters: { message_id: target.reply, ...(target.anyway ? { allow_sending_without_reply: true } : {}) } } : {}),
+      ...(choices ? { reply_markup: keyboard(choices) } : {}),
     };
     await this.#sink?.sending(this.place(target.chat));
     let sent: TgMessage;
@@ -848,8 +879,14 @@ function originName(origin: MessageOrigin): string {
   return (origin.sender_user ? fullName(origin.sender_user) : "") || origin.sender_user_name || origin.sender_chat?.title || origin.chat?.title || "";
 }
 
-function buttonLabel(query: NonNullable<Update["callback_query"]>): string | undefined {
-  return query.data === undefined ? undefined : query.message?.reply_markup?.inline_keyboard?.flat().find((button) => button.callback_data === query.data)?.text;
+function labelIn(keyboard: Keyboard, data: string | undefined): string | undefined {
+  return data === undefined ? undefined : keyboard.flat().find((button) => button.callback_data === data)?.text;
+}
+
+function keyboard(choices: Choices): { inline_keyboard: Keyboard } {
+  const buttons = choices.map((text, index) => ({ text, callback_data: choiceId(index) }));
+  const short = choices.length <= ONE_ROW.buttons && Array.from(choices.join("")).length <= ONE_ROW.characters;
+  return { inline_keyboard: short ? [buttons] : buttons.map((button) => [button]) };
 }
 
 function fullName(who: { first_name?: string; last_name?: string }): string {

@@ -47,6 +47,7 @@ export interface WakeEvent {
   readonly earlier?: readonly (MessageShown & { readonly at: number })[];
   readonly quote?: string;
   readonly replyTo?: { readonly message: Address } & Partial<MessageShown>;
+  readonly on?: MessageShown;
   readonly files?: readonly WakeFile[];
 }
 

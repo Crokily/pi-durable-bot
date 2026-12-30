@@ -7,7 +7,7 @@ import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
 import { TerminalDm } from "../src/channels/terminal/dm.ts";
-import { terminalDir } from "../src/channels/terminal/index.ts";
+import { terminalDir, terminalPerson } from "../src/channels/terminal/index.ts";
 import { formatClock } from "../src/core/time.ts";
 
 let model: FakeModel;
@@ -239,6 +239,58 @@ describe("system messages", { timeout: 60_000 }, () => {
     const wake = wakes(model)[1]!;
     expect(wake).toContain(`system message, alice (${CHANNEL}:@alice), message ${CHANNEL}:#dm-alice/${lunch}`);
     expect(wake).toContain("  Text: pinned a message");
+  });
+});
+
+describe("choices", { timeout: 60_000 }, () => {
+  const ask = (request: FakeRequest): FakeReply => {
+    const last = request.messages.at(-1);
+    if (last?.role !== "user" || !last.content.includes("ship it?")) return { text: "done" };
+    return { call: { name: "send", arguments: { to: `${CHANNEL}:#general`, text: "Ship 0.9.17?", choices: ["Ship", "Not yet"] } } };
+  };
+
+  it("are buttons; the first press wakes the bot with the choice, who chose it and the message, and marks it; a later press is only logged", async () => {
+    await setUp({ script: ask });
+    gateway.say("general", "alice", `@${ME} ship it?`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the question" });
+    const question = gateway.sent()[0]!;
+    expect(question).toMatchObject({ text: "Ship 0.9.17?", choices: ["Ship", "Not yet"] });
+    await waitFor(() => agentRequests(model).some((request) => request.messages.at(-1)?.content.endsWith(`/${question.id} (choices as buttons)`)), { what: "the tool's answer" });
+
+    const press = (person: string) => {
+      const id = `e-${person}`;
+      appendRecordSync(platformFile(gateway.platformDir), { id, type: "interaction", at: Date.now(), place: "general", person, message: question.id, button: "once:choice:2" });
+      return id;
+    };
+    press("bob");
+    await waitFor(() => wakes(model).length === 2, { what: "the wake of the press" });
+    const wake = wakes(model)[1]!;
+    expect(wake).toContain(`interaction, bob (${CHANNEL}:@bob), message ${CHANNEL}:#general/${question.id}\n  On the message, by you: Ship 0.9.17?\n  Text: clicked button "Not yet" (choice:2)`);
+    const marks = () => gateway.records().filter((record) => record.type === "update" && record.message === question.id);
+    await waitFor(() => marks().length === 1, { what: "the mark" });
+    expect(marks()[0]!.text).toBe("✓ Not yet — bob");
+
+    const later = press("carol");
+    await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE inbox_event = ? AND wake = 'log'", later).length === 1, { what: "the later press in the log" });
+    await pause(1_000);
+    expect(wakes(model)).toHaveLength(2);
+    expect(marks()).toHaveLength(1);
+  });
+
+  it("go with pots send too, and as a numbered list in the terminal, which has no buttons", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, terminal: true });
+    await gateway.start();
+    expect(JSON.parse(gateway.pots("send", `${CHANNEL}:#general`, "Ship 0.9.17?", "--choice", "Ship", "--choice", "Not yet"))).toMatchObject({
+      choices: { as: "buttons", choices: ["Ship", "Not yet"] },
+    });
+    expect(gateway.sent().at(-1)).toMatchObject({ text: "Ship 0.9.17?", choices: ["Ship", "Not yet"] });
+    expect(JSON.parse(gateway.pots("send", `terminal:@${terminalPerson()}`, "Ship 0.9.17?", "--choice", "Ship", "--choice", "Not yet"))).toMatchObject({
+      choices: { as: "list", why: "this chat app has no buttons" },
+    });
+    const [said] = readPlatform(terminalDir(gateway.botDir)).filter((record) => record.person === "bot");
+    expect(said).toMatchObject({ text: "Ship 0.9.17?\n\n1. Ship\n2. Not yet" });
+    expect(said).not.toHaveProperty("choices");
   });
 });
 

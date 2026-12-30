@@ -4,12 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AuthInteraction, envApiKeyAuth, fauxAssistantMessage, fauxProvider, type OAuthCredential, type Provider } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import { Effect, Layer } from "effect";
+import { TestTerminal } from "effect/testing";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { PageHost, QUICK_TUNNEL_LOGIN_NOTE } from "../src/pages/host.ts";
 import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, optionsForAnotherDevice } from "../src/pages/login.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { aiChoices } from "../src/agent/ai-choices.ts";
 import { Availability } from "../src/agent/availability.ts";
+import { signIn } from "../src/cli/ai.ts";
+import { words } from "../src/cli/words.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
@@ -548,6 +555,42 @@ describe("an API key typed in pots login's terminal", () => {
     expect(readFileSync(auth, "utf8")).toBe(good);
     await login("sk-busy-1");
     expect(readFileSync(auth, "utf8")).toContain("sk-busy-1");
+  });
+});
+
+describe("pots login with an API key that pi saved but could not synchronize", () => {
+  it("says it is signed in, as the login page does", async () => {
+    const dir = temp();
+    const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json"), refreshOnCreate: false });
+    for (const provider of providers(new FakeSite())) models.registerNativeProvider(provider);
+    const login = models.login.bind(models);
+    models.login = async (provider, type, interaction, options) => {
+      const saved = await login(provider, type, interaction, options);
+      throw new CredentialSynchronizationError(provider, "login", saved, { cause: new Error("models did not refresh") });
+    };
+    const offered = await aiChoices(models, words(), false);
+    const said: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void said.push(args.join(" ")));
+    try {
+      await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          for (let n = 0; n < offered.ready.length + offered.subscriptions.length + 1; n++) yield* TestTerminal.inputKey("down");
+          yield* TestTerminal.inputKey("enter");
+          yield* TestTerminal.inputKey("enter");
+          for (let n = 0; n < offered.apiKey.findIndex((item) => item.id === "fake-key"); n++) yield* TestTerminal.inputKey("down");
+          yield* TestTerminal.inputKey("enter");
+          yield* TestTerminal.inputText("sk-good-1");
+          yield* TestTerminal.inputKey("enter");
+          yield* TestTerminal.endInput;
+          yield* signIn(models);
+        }).pipe(Effect.provide(Layer.mergeAll(TestTerminal.layer(), NodeFileSystem.layer, NodePath.layer))),
+      );
+    } finally {
+      log.mockRestore();
+    }
+    expect(said).toContain(words().signInDone);
+    expect(said.join("\n")).not.toContain("synchroniz");
+    expect((await models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-good-1");
   });
 });
 

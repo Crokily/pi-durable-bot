@@ -26,6 +26,7 @@ export const downloaded = ({ received, total }: Download) => (total === undefine
 export async function downloadFile(url: string, file: string, options: DownloadOptions = {}): Promise<string> {
   const stallMs = options.stallMs ?? STALL_MS;
   const quiet = untilAnswer(stallMs, `nothing came for ${Math.round(stallMs / 1000)} seconds`);
+  options.progress?.({ received: 0 });
   try {
     const response = await request(url, { redirect: "follow", signal: either(quiet.limit, options.signal) });
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
@@ -52,8 +53,12 @@ export class StillDownloading extends Error {
   readonly controlCode = "downloading";
 }
 
-export async function untilDownloaded(download: Promise<unknown>, what: string, progress: () => Download | undefined, waitMs = DOWNLOAD_WAIT_MS): Promise<void> {
+export const answerDue = (ms = DOWNLOAD_WAIT_MS): AbortSignal => AbortSignal.timeout(ms);
+
+export async function untilDownloaded(download: Promise<unknown>, what: string, progress: () => Download | undefined, due: AbortSignal): Promise<void> {
   const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new StillDownloading(`still downloading ${what} (${downloaded(progress() ?? { received: 0 })})`)), waitMs);
-  await Promise.race([download, late.promise]).finally(() => clearTimeout(timer));
+  const answer = () => late.reject(new StillDownloading(`still downloading ${what} (${downloaded(progress() ?? { received: 0 })})`));
+  if (due.aborted) answer();
+  else due.addEventListener("abort", answer, { once: true });
+  await Promise.race([download, late.promise]).finally(() => due.removeEventListener("abort", answer));
 }

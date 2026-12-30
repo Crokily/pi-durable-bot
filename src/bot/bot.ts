@@ -28,6 +28,7 @@ import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, UnmadeChannel, validateChannel, validateWakeFrom } from "../channels/load.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
+import { answerDue } from "../core/download.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
 import { KnownSecrets } from "../core/secrets.ts";
@@ -1719,7 +1720,7 @@ export class Bot implements WakeTarget {
           ...(optional(body.text) ? { text: optional(body.text)! } : {}),
           ...(optional(body.for) ? { person: optional(body.for)! } : {}),
         }),
-      "GET /page/desktop": async () => this.#pages.desktop.layout(),
+      "GET /page/desktop": async () => this.#pages.desktop.layout(answerDue()),
       "POST /page/desktop": async (body: Record<string, unknown>) =>
         this.#env.pages.desktop(this.#pages, {
           text: typeof body.text === "string" ? body.text : "",

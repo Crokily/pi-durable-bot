@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { request, within } from "../core/request.ts";
 import type { Print } from "../gateway/config.ts";
-import { type Download, untilDownloaded } from "../core/download.ts";
+import { answerDue, type Download, untilDownloaded } from "../core/download.ts";
 
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
 /** cloudflared logs this once a connection is registered: https://github.com/cloudflare/cloudflared/blob/2026.10.7/connection/observer.go#L64 */
@@ -129,11 +129,11 @@ export class QuickTunnel {
     return this.#download;
   }
 
-  async ensure(): Promise<string> {
+  async ensure(due = answerDue(this.#options.downloadWaitMs)): Promise<string> {
     this.#stop.signal.throwIfAborted();
     if (!this.#address) {
       this.#supervising ??= this.#supervise().finally(() => (this.#supervising = undefined));
-      if (this.#program) await untilDownloaded(this.#program, "cloudflared, the program that makes the link", () => this.#download, this.#options.downloadWaitMs);
+      if (this.#program) await untilDownloaded(this.#program, "cloudflared, the program that makes the link", () => this.#download, due);
       this.#stop.signal.throwIfAborted();
     }
     if (!this.#address) return this.#waitForAddress();

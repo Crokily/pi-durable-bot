@@ -233,7 +233,7 @@ export interface VncUse {
 }
 
 export interface OwnVnc {
-  acquire(options?: { lockScreen?: boolean }): Promise<VncUse>;
+  acquire(options?: { lockScreen?: boolean; due?: AbortSignal }): Promise<VncUse>;
 }
 
 function listening(port: number): Promise<boolean> {
@@ -283,7 +283,6 @@ export class PotsVnc implements OwnVnc {
   readonly #secrets: string;
   readonly #print: (message: string, data?: Record<string, unknown>) => void;
   readonly #release: UltraVncRelease | undefined;
-  readonly #downloadWaitMs: number | undefined;
   #download: Download | undefined;
   #users = 0;
   #running: Promise<VncMode> | undefined;
@@ -291,15 +290,12 @@ export class PotsVnc implements OwnVnc {
   #portable: ChildProcess | undefined;
   #lifecycle: Promise<unknown> = Promise.resolve();
 
-  constructor(
-    options: { home?: string; bin?: string; secrets?: string; print?: (message: string, data?: Record<string, unknown>) => void; release?: UltraVncRelease; downloadWaitMs?: number } = {},
-  ) {
+  constructor(options: { home?: string; bin?: string; secrets?: string; print?: (message: string, data?: Record<string, unknown>) => void; release?: UltraVncRelease } = {}) {
     this.#home = options.home ?? POTS_HOME;
     this.#bin = options.bin ?? BIN_DIR;
     this.#secrets = options.secrets ?? SECRETS_DIR;
     this.#print = options.print ?? (() => {});
     this.#release = options.release;
-    this.#downloadWaitMs = options.downloadWaitMs;
     process.once("exit", () => this.#portable?.kill());
   }
 
@@ -313,8 +309,8 @@ export class PotsVnc implements OwnVnc {
     return next;
   }
 
-  async acquire(options: { lockScreen?: boolean } = {}): Promise<VncUse> {
-    await untilDownloaded(this.#ultraVnc(), "UltraVNC, Pots' VNC server", () => this.#download, this.#downloadWaitMs);
+  async acquire(options: { lockScreen?: boolean; due?: AbortSignal } = {}): Promise<VncUse> {
+    if (options.due) await untilDownloaded(this.#ultraVnc(), "UltraVNC, Pots' VNC server", () => this.#download, options.due);
     clearTimeout(this.#stopTimer);
     this.#users++;
     let released = false;

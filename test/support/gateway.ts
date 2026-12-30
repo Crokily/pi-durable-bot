@@ -2,12 +2,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { platformFile, readPlatform } from "../../src/channels/test/index.ts";
 import { askGatewayToStop } from "../../src/cli/service.ts";
+import { VERSION } from "../../src/core/version.ts";
 import type { FakeModel } from "./fake-model.ts";
 import { WAIT_MS } from "./limits.ts";
 
@@ -43,6 +46,17 @@ export interface PlatformRecord {
   readonly message?: string;
   readonly send_id?: string;
   readonly files?: readonly { name?: string; type?: string; url?: string }[];
+}
+
+let noUpdate: Promise<string> | undefined;
+
+function registryWithoutUpdate(): Promise<string> {
+  noUpdate ??= new Promise((resolve) => {
+    const registry = createServer((_request, response) => response.end(JSON.stringify({ version: VERSION })));
+    registry.unref();
+    registry.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(registry.address() as AddressInfo).port}/`));
+  });
+  return noUpdate;
 }
 
 /**
@@ -157,8 +171,9 @@ export default (pi) => pi.registerProvider({
   async start(args: readonly string[] = ["start"], options: { until?: string } = {}): Promise<void> {
     if (this.#process) throw new Error("already running");
     const from = this.output.length;
+    const npm_config_registry = await registryWithoutUpdate();
     const child = spawn(process.execPath, [POTS, ...args], {
-      env: environmentWith({ POTS_HOME: this.home, PI_CODING_AGENT_DIR: join(this.home, "pi"), NO_COLOR: "1", POTS_TEST_CRASH_FILES: "1", ...this.#env }),
+      env: environmentWith({ POTS_HOME: this.home, PI_CODING_AGENT_DIR: join(this.home, "pi"), NO_COLOR: "1", POTS_TEST_CRASH_FILES: "1", npm_config_registry, ...this.#env }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     this.#process = child;

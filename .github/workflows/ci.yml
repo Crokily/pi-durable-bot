@@ -1,8 +1,9 @@
-# A pull request waits for the checks and the tests related to it on three systems, and for TLC on the models it touches.
-# After a merge, main runs all tests and the real installs: that shows what the selection missed, and nobody waits for
-# it. A release and the manual run with mode=full run everything. A pull request's jobs check out GitHub's merge of it
-# into the base branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha
-# stays where the pull request started, so main's later changes would count as the pull request's.
+# A pull request waits for the checks and the tests related to it on Linux and Windows, also on macOS when it changes
+# what only macOS runs (scripts/changes.ts), and for TLC on the models it touches. After a merge, main runs all tests
+# on the three systems and the real installs: that shows what the selection missed, and nobody waits for it. A release
+# and the manual run with mode=full run everything. A pull request's jobs check out GitHub's merge of it into the base
+# branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha stays where
+# the pull request started, so main's later changes would count as the pull request's.
 name: CI
 
 on:
@@ -39,6 +40,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       tests: ${{ steps.changes.outputs.tests }}
+      macos: ${{ steps.changes.outputs.macos }}
       tla: ${{ steps.changes.outputs.tla }}
     steps:
       - uses: actions/checkout@v7
@@ -59,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

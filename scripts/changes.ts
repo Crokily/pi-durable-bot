@@ -23,12 +23,33 @@ function pagesOnly(): boolean {
   });
 }
 
+const LOCKFILE = "package-lock.json";
+
+function namesMacos(rev: string, paths: string[]): boolean {
+  if (!paths.length) return false;
+  const { status, stderr } = spawnSync("git", ["grep", "--quiet", "-I", "-w", "darwin", rev, "--", ...paths], { cwd: root, encoding: "utf8" });
+  if (status !== 0 && status !== 1) throw new Error(`git grep failed: ${stderr}`);
+  return status === 0;
+}
+
+function macos(): boolean {
+  if (all) return true;
+  const from = git("merge-base", base, "HEAD").trim();
+  const files = [...changed].filter((path) => path !== LOCKFILE);
+  return (
+    files.some((path) => path.startsWith("src/macos/")) ||
+    namesMacos(from, files) ||
+    namesMacos("HEAD", files) ||
+    git("diff", "--name-only", "-Gdarwin", from, "HEAD", "--", LOCKFILE) !== ""
+  );
+}
+
 const touched = (model: ReturnType<typeof models>[number]) =>
   all || changed.has(model.path) || [...model.configs.map((c) => `spec/${c}`), ...model.code].some((p) => changed.has(p));
 const tla = models()
   .filter(touched)
   .flatMap((m) => m.configs);
-const output = `tests=${all || !pagesOnly()}\ntla=${JSON.stringify(tla)}\n`;
+const output = `tests=${all || !pagesOnly()}\nmacos=${macos()}\ntla=${JSON.stringify(tla)}\n`;
 process.stdout.write(output);
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, output);
 if (!all) process.exitCode = spawnSync(process.execPath, [join(root, "scripts/docs.ts"), base], { cwd: root, stdio: "inherit" }).status ?? 1;

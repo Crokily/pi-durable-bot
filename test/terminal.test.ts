@@ -204,11 +204,13 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Continue?", "y"],
           ["Which AI do you pay for?", "\r"],
           ["Which model should it think with?", "\r"],
-          ["What is its name?", "\r"],
+          ["What is its name?", "\x7f".repeat(4) + "   \r"],
+          ["Give it a name.", "\x7f".repeat(3) + "Pots\r"],
           ["<<the command ends>>", null],
         ],
       );
       expect(screen).toContain("Pots uses the account that you are logged in with");
+      expect(screen).toMatch(/What is its name\? › {4}\s+› Give it a name\./);
       expect(screen).toMatch(/1 {2}Connect an AI\s+\? Which AI do you pay for\? ›\s+❯ fake \(already set up\)/);
       expect(screen).toMatch(/✔ Which AI do you pay for\? …\s+fake \(already set up\)/);
       expect(screen).toMatch(/2 {2}Give it a name\s+\? What is its name\?/);

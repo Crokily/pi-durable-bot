@@ -39,7 +39,7 @@ The lines are in English. A bot writes them in its people's language in `"outage
 | `waiting` | while the run asks again; `{cause}` is one of the five below, `{when}` is `at` or `later` | I am stuck: {cause}. I will carry on by myself {when}. |
 | `limit` | a usage or rate limit (429) | my model's usage limit is reached |
 | `overloaded` | an overloaded or failing provider (5xx) | my model's provider is overloaded or failing |
-| `network` | no connection, a DNS error, a connect timeout | I cannot reach my model's provider over the network |
+| `network` | no connection, a DNS error, a connect timeout | I cannot reach my model's provider over the network (if this goes on, check the connection or the proxy of the computer I run on) |
 | `slow` | out a minute or more, or cut off in its answer | my model's provider does not answer in time |
 | `other` | any other failure that may pass | my model does not answer |
 | `at` | a time is named; `{time}` is like `15:00 (GMT+11)`, with the date when it is not today | at about {time} |

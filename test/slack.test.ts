@@ -2,6 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import fc from "fast-check";
+import remarkCjkFriendly from "remark-cjk-friendly";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, type SlackRequests } from "../src/channels/slack/index.ts";
 import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.ts";
@@ -61,6 +67,80 @@ async function until(check: () => boolean): Promise<void> {
   for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) {
     if (Date.now() > end) throw new Error("timed out");
   }
+}
+
+interface Markdown {
+  type: string;
+  value?: string;
+  children?: Markdown[];
+}
+
+const potsReader = unified().use(remarkParse).use(remarkGfm).use(remarkCjkFriendly);
+const textOf = (node: Markdown): string => node.value ?? (node.children ?? []).map(textOf).join("");
+const runsOf = (node: Markdown): string[] => [
+  ...(node.type === "strong" || node.type === "emphasis" ? [`${node.type}: ${textOf(node)}`] : []),
+  ...(node.children ?? []).flatMap(runsOf),
+];
+const reading = (node: Markdown) => [textOf(node), ...runsOf(node)];
+const commonMark = unified().use(remarkParse);
+
+// Slack reads * and _ runs by CommonMark's rules, but takes a non-ASCII punctuation mark or symbol for a letter: https://github.com/Crokily/pi-durable-bot/pull/318
+function slackReading(markdown: string): string[] {
+  const letters = new Map<string, string>();
+  const asLetters = [...markdown].map((char) => {
+    if (char.codePointAt(0)! <= 0x7f || !/[\p{P}\p{S}]/u.test(char)) return char;
+    const letter = String.fromCodePoint((char.length === 2 ? 0x20000 : 0xac00) + letters.size);
+    letters.set(letter, char);
+    return letter;
+  });
+  return reading(commonMark.parse(asLetters.join("")) as Markdown).map((read) => [...read].map((char) => letters.get(char) ?? char).join(""));
+}
+
+type Inline = { text: string } | { code: string } | { marker: "**" | "__" | "*" | "_"; children: Inline[] };
+const written = (inline: Inline): string =>
+  "text" in inline ? inline.text : "code" in inline ? `\`${inline.code}\`` : `${inline.marker}${inline.children.map(written).join("")}${inline.marker}`;
+const shown = (inline: Inline): string => ("text" in inline ? inline.text : "code" in inline ? inline.code : inline.children.map(shown).join(""));
+const meant = (inline: Inline): string[] =>
+  "marker" in inline ? [`${inline.marker.length === 2 ? "strong" : "emphasis"}: ${shown(inline)}`, ...inline.children.flatMap(meant)] : [];
+
+const words = fc.string({
+  unit: fc.constantFrom("a", "x", "1", "中", "文", "这", "是", " ", "。", "，", "：", "、", "“", "”", "（", "）", "《", "》", "—", '"', "(", ")", "$", "%", "!", ".", "?", "🔶"),
+  minLength: 1,
+  maxLength: 6,
+});
+const leaf: fc.Arbitrary<Inline> = fc.oneof(
+  { weight: 3, arbitrary: words.map((text) => ({ text })) },
+  { weight: 1, arbitrary: words.map((code) => ({ code: code.trim() || "x" })) },
+);
+const run = (markers: ["**", "__"] | ["*", "_"], inside: fc.Arbitrary<Inline>): fc.Arbitrary<Inline> =>
+  fc.record({ marker: fc.constantFrom(...markers), children: fc.array(inside, { minLength: 1, maxLength: 3 }) });
+const strong: ["**", "__"] = ["**", "__"];
+const emphasis: ["*", "_"] = ["*", "_"];
+const paragraph = fc.array(
+  fc.oneof({ weight: 3, arbitrary: leaf }, run(strong, fc.oneof(leaf, run(emphasis, leaf))), run(emphasis, fc.oneof(leaf, run(strong, leaf)))),
+  { minLength: 1, maxLength: 5 },
+);
+
+// Slack shows a line that starts with &gt; as a quote, and the quote ends with that line: https://docs.slack.dev/messaging/formatting-message-text/#quotes
+const slackLine = fc.record({
+  quote: fc.constantFrom("", "", "&gt; ", "&gt;"),
+  start: fc.constantFrom("", "", "- ", "• ", "1. ", "# ", "    "),
+  words: fc.array(fc.constantFrom("hi", "中文", "*bold*", "_it_", "~gone~", "`code`", "<@U0BOB>", "<https://example.com|site>", "&amp;", "&lt;", "1 &gt; 0", "a:", "!", ".", "*", "_"), {
+    maxLength: 4,
+  }),
+});
+const slackText = fc.array(fc.oneof({ weight: 6, arbitrary: slackLine }, fc.constantFrom("", "&gt;")), { minLength: 1, maxLength: 6 }).map((lines) =>
+  lines.map((line, i) => (typeof line === "string" ? line : `${line.quote}${line.start}${[...line.words, `qz${i}`].join(" ")}`)),
+);
+
+function quotedLines(markdown: string): Map<string, boolean> {
+  const lines = new Map<string, boolean>();
+  const visit = (node: Markdown, quoted: boolean) => {
+    for (const [line] of (node.value ?? "").matchAll(/qz\d+/g)) lines.set(line, quoted);
+    for (const child of node.children ?? []) visit(child, quoted || node.type === "blockquote");
+  };
+  visit(potsReader.parse(markdown) as Markdown, false);
+  return lines;
 }
 
 let cleanup: (() => Promise<void>)[] = [];
@@ -539,6 +619,28 @@ describe("translate", () => {
     const { receive } = await connect();
     const [bold] = await receive(message({ text: "*Kit：日立列出的问题：*车队 dashboard 只显示历史数据。*today* and 2 * 3" }));
     expect(bold!.text).toBe("**Kit：日立列出的问题：**车队 dashboard 只显示历史数据。**today** and 2 \\* 3");
+  });
+
+  it("reads the line right below a quote as the person's own words, as Slack shows it", async () => {
+    const { receive } = await connect();
+    const read = async (text: string) => (await receive(message({ text })))[0]!.text;
+    expect(await read("&gt; Table for 12?\n&gt; At seven?\n<@UBOT> no, *eight*\nand outside")).toBe("> Table for 12?\n> At seven?\n\n@Pots no, **eight**\nand outside");
+    expect(await read("&gt; one\nyes\n&gt; two\nno")).toBe("> one\n\nyes\n\n> two\n\nno");
+    expect(await read("&gt; one\n\nyes")).toBe("> one\n\nyes");
+    expect(await read("&gt;&gt;&gt; one\ntwo")).toBe("> > > one\n> > > two");
+    expect(await read("```\n&gt; code\nmore\n```")).toBe("```\n> code\nmore\n```");
+  });
+
+  it("reads each line Slack shows as a quote inside a quote, and each other line outside one, for random lines of words, marks and quotes", async () => {
+    const { receive } = await connect();
+    await fc.assert(
+      fc.asyncProperty(slackText, async (lines) => {
+        const [happening] = await receive(message({ text: lines.join("\n") }));
+        const slackQuotes = lines.flatMap((line, i) => (line.endsWith(`qz${i}`) ? [[`qz${i}`, line.startsWith("&gt;")] as const] : []));
+        expect(quotedLines(happening!.text!)).toEqual(new Map(slackQuotes));
+      }),
+      { numRuns: 150 },
+    );
   });
 
   it("writes a huddle's card in words: who started it, who was in it, and how long it lasted", async () => {
@@ -1033,6 +1135,21 @@ describe("sending", () => {
     expect(posted()).toBe("\uFEFF`中文`**粗体**。");
     await channel.send("slack:#C0GENERAL", '\uFEFF**"x"**。', "tool:2");
     expect(posted()).toBe('\uFEFF**"x"**&#x3002;');
+  });
+
+  it("sends each bold and italic run Pots reads as a run Slack reads, for random paragraphs of words, Chinese punctuation, code and runs", async () => {
+    const { fake, channel } = await connect();
+    let sends = 0;
+    await fc.assert(
+      fc.asyncProperty(paragraph, async (inlines) => {
+        const text = inlines.map(written).join("");
+        const pots = potsReader.parse(text) as Markdown;
+        fc.pre(text.trim() !== "" && isDeepStrictEqual(runsOf(pots), inlines.flatMap(meant)));
+        await channel.send("slack:#C0GENERAL", text, `tool:${++sends}`);
+        expect(slackReading(fake.called("chat.postMessage").at(-1)!.params.markdown_text)).toEqual(reading(pots));
+      }),
+      { numRuns: 300 },
+    );
   });
 
   it("keeps a bare URL's angle brackets when they fit and the references do not", async () => {

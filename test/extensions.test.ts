@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import { startFakeModel } from "./support/fake-model.ts";
-import { BOT, pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { BOT, environmentWith, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { NpmRegistry } from "./support/npm-registry.ts";
 
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
@@ -136,6 +136,12 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
       await gateway.dispose();
       await model.close();
     }
+  });
+
+  it("a gateway on Windows gets what a test sets in place of the same variable in other letters", () => {
+    const own = { NPM_CONFIG_CACHE: "the computer's", PATH: "p" };
+    expect(environmentWith({ npm_config_cache: "the test's", GONE: undefined }, own, "win32")).toEqual({ PATH: "p", npm_config_cache: "the test's" });
+    expect(environmentWith({ npm_config_cache: "the test's", PATH: undefined }, own, "linux")).toEqual({ NPM_CONFIG_CACHE: "the computer's", npm_config_cache: "the test's" });
   });
 
   it("loads an npm extension in the gateway and in a pots command that starts while the gateway installs it", async () => {

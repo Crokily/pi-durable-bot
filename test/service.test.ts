@@ -3,10 +3,12 @@ import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { psLiteral } from "../src/windows/powershell.ts";
 
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
@@ -14,9 +16,11 @@ const { launchdManager, notYours, run, systemdManager, windowsManager } = await 
 const { BIN_DIR, PID_FILE, runningGateway } = await import("../src/core/home.ts");
 const { lingerCommand, USER_UNIT } = await import("../src/core/linger.ts");
 const { userError } = await import("../src/cli/control.ts");
+const { words } = await import("../src/cli/words.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 const POWERSHELL = process.platform === "win32" ? "powershell.exe" : "pwsh";
+const administratorsOnlyOnWindows = (script: string) => script.replace(/\[Security\.Principal\.WindowsPrincipal\].*\(544\)/, () => "$false");
 const hasPowerShell = spawnSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "exit 0"]).status === 0;
 
 function fakeSystem(bin: string): Record<string, string> {
@@ -308,6 +312,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
         asked.push(pid);
         return (await answers.ask?.(pid)) ?? false;
       },
+      hasVbscript: () => true,
       ...cleanup(calls),
     });
     return { manager, calls, asked };
@@ -430,12 +435,13 @@ describe("the Windows service", { timeout: 60_000 }, () => {
           ? run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options).pipe(Effect.tap((out) => Effect.sync(() => printed.push(out))))
           : Effect.fail(userError(`the test does not run ${command}`)),
       ask: async () => false,
+      hasVbscript: () => true,
       ...cleanup(calls),
     });
     return { manager, calls, printed };
   }
   it.runIf(hasPowerShell).each([
-    ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /failed: .*Task query access denied/s],
+    ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /: Task query access denied \(.*\)$/],
     ["its state is Queued", "[pscustomobject]@{ State = 'Queued' }", /: Windows gives its state as "Queued"$/],
     ["its state is Unknown", "[pscustomobject]@{ State = 'Unknown' }", /: Windows gives its state as "Unknown"$/],
   ] as const)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
@@ -474,6 +480,259 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     expect(asked).toEqual([]);
     expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
     expect(pidFile()).toBeUndefined();
+  });
+});
+
+describe("the Windows service's launcher", () => {
+  const VBS = join(BIN_DIR, "gateway.vbs");
+  const JS = join(BIN_DIR, "gateway.js");
+  const ENTRY = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
+  const PATH = [...new Set([dirname(process.execPath), ...process.env.PATH!.split(delimiter)])].filter(Boolean).join(delimiter);
+  const COMMAND = `cmd /s /c ""${process.execPath}" "${ENTRY}" start >> "${join(process.env.POTS_HOME!, "logs", "gateway.log")}" 2>&1"`;
+  let vbscript: boolean;
+  let failing: string | undefined;
+  let disabled: string | undefined;
+  let blocked: boolean;
+  let elevated: boolean;
+  let task: string | undefined;
+  let scripts: string[];
+  const manager = windowsManager({
+    exec: (command, args) => {
+      if (command === "schtasks") return task === undefined ? Effect.fail(userError("ERROR: The system cannot find the file specified.")) : Effect.succeed(task);
+      const script = args.at(-1)!;
+      scripts.push(script);
+      if (script.includes("Start-Process")) return blocked ? Effect.fail(userError("Access is denied")) : Effect.succeed(elevated ? "True" : "False");
+      if (failing !== undefined && script.includes("Register-ScheduledTask")) return Effect.fail(userError(failing));
+      if (disabled !== undefined && script.includes("Start-ScheduledTask")) return Effect.fail(userError(disabled));
+      return Effect.succeed(script.includes("Stop-ScheduledTask") ? "Ready" : "");
+    },
+    ask: async () => false,
+    hasVbscript: () => vbscript,
+    removeVncService: async () => true,
+    removeAdmin: async () => true,
+  });
+  const install = () => Effect.runPromise(manager.install({ system: false, admin: false }));
+  const action = () => scripts.map((script) => /New-ScheduledTaskAction [^;]*/.exec(script)?.[0]).find(Boolean);
+  const starts = () => scripts.filter((script) => script.includes("Start-ScheduledTask")).length;
+  beforeEach(() => {
+    vbscript = true;
+    scripts = [];
+    failing = undefined;
+    disabled = undefined;
+    blocked = false;
+    elevated = false;
+    for (const file of [VBS, JS]) rmSync(file, { force: true });
+  });
+
+  it("stays VBScript, byte for byte, on a Windows that has it", async () => {
+    await install();
+    const quoted = (text: string) => `"${text.replaceAll('"', '""')}"`;
+    const text = [
+      "' Written by pots service install. Task Scheduler runs it at logon.",
+      'Set shell = CreateObject("WScript.Shell")',
+      `shell.Environment("Process")("PATH") = ${quoted(PATH)}`,
+      `shell.Environment("Process")("POTS_HOME") = ${quoted(process.env.POTS_HOME!)}`,
+      "Do",
+      `  code = shell.Run(${quoted(COMMAND)}, 0, True)`,
+      "  If code = 0 Then Exit Do",
+      "  WScript.Sleep 5000",
+      "Loop",
+      "",
+    ].join("\r\n");
+    expect(readFileSync(VBS).equals(Buffer.from(`\ufeff${text}`, "utf16le"))).toBe(true);
+    expect(action()).toBe(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${VBS}"'`);
+    expect(existsSync(JS)).toBe(false);
+
+    scripts = [];
+    await Effect.runPromise(manager.restart());
+    expect(action()).toBeUndefined();
+    expect(starts()).toBe(1);
+  });
+
+  it("is JScript on a Windows without VBScript, starts the gateway again until it ends well, and goes with the service", async () => {
+    vbscript = false;
+    await install();
+    expect(action()).toBe(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '//Nologo //E:JScript "${JS}"'`);
+    expect(existsSync(VBS)).toBe(false);
+    expect(manager.installed()).toBe(true);
+
+    const environment = new Map<string, string>();
+    const calls: unknown[] = [];
+    const exits = [1, 137, 0];
+    const text = readFileSync(JS, "ascii").replace(/\.Item\((".*?")\) = (".*");/g, ".set($1, $2);");
+    new Function("ActiveXObject", "WScript", text)(
+      function () {
+        return { Environment: () => environment, Run: (...args: unknown[]) => (calls.push(args), exits.shift()) };
+      },
+      { Sleep: (ms: number) => calls.push(ms) },
+    );
+    const run = [COMMAND, 0, true];
+    expect(calls).toEqual([run, 5_000, run, 5_000, run]);
+    expect(Object.fromEntries(environment)).toEqual({ PATH, POTS_HOME: process.env.POTS_HOME });
+
+    scripts = [];
+    await Effect.runPromise(manager.restart());
+    expect(action()).toBeUndefined();
+    expect(starts()).toBe(1);
+
+    await Effect.runPromise(manager.uninstall());
+    expect(existsSync(JS)).toBe(false);
+    expect(manager.installed()).toBe(false);
+  });
+
+  it("changes to JScript at the restart after Windows lost VBScript, also when the task could not be changed the first time", async () => {
+    await install();
+    vbscript = false;
+    failing = "Access is denied (HRESULT 0x80070005,Register-ScheduledTask)";
+    await Effect.runPromise(manager.restart());
+    expect(scripts.at(-1)).toContain(`Start-Process -FilePath wscript.exe -ArgumentList '//Nologo //E:JScript "${JS}"'`);
+    expect(existsSync(VBS)).toBe(true);
+
+    failing = undefined;
+    scripts = [];
+    await Effect.runPromise(manager.restart());
+    expect(action()).toContain(`//E:JScript "${JS}"`);
+    expect(starts()).toBe(1);
+    expect(existsSync(VBS)).toBe(false);
+
+    scripts = [];
+    vbscript = true;
+    await install();
+    expect(action()).toBe(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"${VBS}"'`);
+    expect(existsSync(JS)).toBe(false);
+  });
+
+  it.runIf(hasPowerShell)("starts only the new launcher, and tries again at the next restart, when Windows refuses to change a task that it would still start", { timeout: 60_000 }, async () => {
+    await install();
+    vbscript = false;
+    let refuses = true;
+    const started = join(process.env.POTS_HOME!, "started");
+    const through = windowsManager({
+      exec: (_, args, options) => {
+        const standIns = [
+          "$ProgressPreference = 'SilentlyContinue'",
+          "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ RunLevel = 'Highest' } } }",
+          "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+          ...["Action", "Trigger", "SettingsSet", "Principal"].map((part) => `function New-ScheduledTask${part} { 'made' }`),
+          `function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Settings, $Principal, [string] $Description, [switch] $Force) ${refuses ? "Write-Error -Category PermissionDenied -Message '拒绝访问。'" : ""} }`,
+          `function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) Add-Content -LiteralPath ${psLiteral(started)} -Value 'the task' }`,
+          `function Start-Process { [CmdletBinding()] param([string] $FilePath, [string] $ArgumentList) Add-Content -LiteralPath ${psLiteral(started)} -Value "$FilePath $ArgumentList" }`,
+        ].join("; ");
+        return run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${administratorsOnlyOnWindows(args.at(-1)!)}`], options);
+      },
+      ask: async () => false,
+      hasVbscript: () => vbscript,
+      removeVncService: async () => true,
+      removeAdmin: async () => true,
+    });
+    await Effect.runPromise(through.restart());
+    const said = through.runsOnlyNow!();
+    expect(said).toContain("拒绝访问 (");
+    expect(said).not.toContain("New-ScheduledTask");
+    expect(readFileSync(started, "utf8").trim()).toBe(`wscript.exe //Nologo //E:JScript "${JS}"`);
+    expect(existsSync(VBS)).toBe(true);
+
+    refuses = false;
+    await Effect.runPromise(through.restart());
+    expect(readFileSync(started, "utf8").trim().split(/\r?\n/).slice(1)).toEqual(["the task"]);
+    expect(existsSync(VBS)).toBe(false);
+    expect(existsSync(JS)).toBe(true);
+  });
+
+  it("says that nothing ran while the gateway's log stays as it was at the start, after the old gateway's last words", async () => {
+    const log = join(process.env.POTS_HOME!, "logs", "gateway.log");
+    mkdirSync(dirname(log), { recursive: true });
+    writeFileSync(log, "from before\n");
+    const through = windowsManager({
+      exec: (_, args) => {
+        const stops = args.at(-1)!.includes("Stop-ScheduledTask");
+        if (stops) writeFileSync(log, "from before\nthe old gateway stops\n");
+        return Effect.succeed(stops ? "Ready" : "");
+      },
+      ask: async () => false,
+      hasVbscript: () => true,
+      removeVncService: async () => true,
+      removeAdmin: async () => true,
+    });
+    expect(through.whyNothingRuns!(90)).toBeUndefined();
+    await Effect.runPromise(through.restart());
+    expect(through.whyNothingRuns!(90)).toBe(words().nothingRan(90));
+    writeFileSync(log, "from before\nthe old gateway stops\nstarted\n");
+    expect(through.whyNothingRuns!(90)).toBeUndefined();
+    rmSync(log);
+  });
+
+  it("starts Pots without its task when Windows does not make or start it, and says so once Pots runs", async () => {
+    const said = vi.spyOn(console, "log").mockImplementation(() => {});
+    failing = "Access is denied (HRESULT 0x80070005,Register-ScheduledTask)";
+    await install();
+    const direct = `Start-Process -FilePath wscript.exe -ArgumentList '"${VBS}"'`;
+    expect(scripts.at(-1)).toContain(direct);
+    expect(manager.installed()).toBe(true);
+    expect(manager.runsOnlyNow!()).toBe(words().runsOnlyNow(failing));
+    expect(manager.whyNothingRuns!(90)).toBe(words().taskRefused(failing));
+    elevated = true;
+    disabled = "The task is disabled (HRESULT 0x80041326,Start-ScheduledTask)";
+    await Effect.runPromise(manager.restart());
+    expect(scripts.at(-1)).toContain(direct);
+    expect(manager.runsOnlyNow!()).toBe(`${words().runsOnlyNow(disabled)}\n${words().runsElevated}`);
+    disabled = undefined;
+    await Effect.runPromise(manager.restart());
+    expect(manager.runsOnlyNow!()).toBeUndefined();
+    expect(said).not.toHaveBeenCalled();
+    said.mockRestore();
+  });
+
+  it("says why the task did not start when there is no launcher to start in its place", async () => {
+    disabled = "The system cannot find the file specified (HRESULT 0x80070002,Start-ScheduledTask)";
+    expect((await Effect.runPromise(Effect.flip(manager.restart()))).message).toBe(words().taskRefused(disabled));
+    expect(scripts.join()).not.toContain("Start-Process");
+  });
+
+  it.runIf(hasPowerShell)("starts one launcher when two restarts without the task come at once", { timeout: 60_000 }, async () => {
+    await install();
+    const started = join(process.env.POTS_HOME!, "started-at-once");
+    const one = () =>
+      windowsManager({
+        exec: (_, args, options) => {
+          const standIns = [
+            "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) [pscustomobject]@{ State = 'Disabled' } }",
+            "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+            "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) throw 'The task is disabled.' }",
+            "function Get-Process { [CmdletBinding()] param([string] $Name) 'wscript' }",
+            `function Get-CimInstance { [CmdletBinding()] param([string] $Class, [string] $Filter) if (Test-Path -LiteralPath ${psLiteral(started)}) { [pscustomobject]@{ ProcessId = 0; CommandLine = ${psLiteral(VBS)} } } }`,
+            "function Stop-Process { [CmdletBinding()] param([int] $Id, [switch] $Force) }",
+            `function Start-Process { [CmdletBinding()] param([string] $FilePath, [string] $ArgumentList) Start-Sleep 2; Add-Content -LiteralPath ${psLiteral(started)} -Value $FilePath }`,
+          ].join("; ");
+          return run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${administratorsOnlyOnWindows(args.at(-1)!)}`], options);
+        },
+        ask: async () => false,
+        hasVbscript: () => true,
+        removeVncService: async () => true,
+        removeAdmin: async () => true,
+      });
+    const both = [one(), one()];
+    await Promise.all(both.map((each) => Effect.runPromise(each.restart())));
+    expect(readFileSync(started, "utf8").trim()).toBe("wscript.exe");
+    for (const each of both) expect(each.runsOnlyNow!()).toContain("The task is disabled");
+  });
+
+  it("takes back a new launcher that Windows does not start either way", async () => {
+    vbscript = false;
+    failing = "Access is denied (HRESULT 0x80070005,Register-ScheduledTask)";
+    blocked = true;
+    expect((await Effect.runPromise(Effect.flip(manager.install({ system: false, admin: false })))).message).toBe(words().taskRefused(failing));
+    expect(manager.installed()).toBe(false);
+  });
+
+  it.each([
+    ["is there and on", "<Task><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Settings><Enabled>true</Enabled></Settings></Task>", true],
+    ["is off", "<Task><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Settings><Hidden>false</Hidden><Enabled>false</Enabled></Settings></Task>", false],
+    ["says nothing of it", "<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers><Settings><Hidden>false</Hidden></Settings></Task>", true],
+    ["is missing", undefined, false],
+  ] as const)("knows whether Pots starts at sign-in when its task %s", async (_, xml, starts) => {
+    task = xml;
+    expect(await Effect.runPromise(manager.startsAtSignIn!)).toBe(starts);
   });
 });
 
@@ -517,7 +776,7 @@ describe("after a restart", () => {
       const first = gateway();
       started.push(first);
       writeFileSync(PID_FILE, String(first.pid));
-      const result = Effect.runPromise(restarted({ pid: undefined, errors: new Map() }, "Restarted", 20_000));
+      const result = Effect.runPromise(restarted({ pid: undefined, errors: new Map(), service: systemdManager() }, "Restarted", 20_000));
       await sleep(1_500);
       first.kill();
       await once(first, "exit");
@@ -534,7 +793,7 @@ describe("after a restart", () => {
       started.push(third);
       writeFileSync(PID_FILE, String(third.pid));
       rmSync(errorFile);
-      const none = Effect.runPromise(Effect.flip(restarted({ pid: undefined, errors: new Map() }, "Restarted", 4_000)));
+      const none = Effect.runPromise(Effect.flip(restarted({ pid: undefined, errors: new Map(), service: systemdManager() }, "Restarted", 4_000)));
       await sleep(1_000);
       third.kill();
       expect((await none).message).toMatch(/did not start again within 4 seconds; see pots service logs$/);

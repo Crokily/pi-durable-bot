@@ -92,6 +92,7 @@ function providers(site: FakeSite): Provider[] {
           interaction.notify({ type: "auth_url", url: "https://fake.example/authorize?challenge=c1&state=state-1", instructions: "Sign in, then paste the code." });
           interaction.notify({ type: "info", message: "Help", links: [{ url: "javascript:alert(1)", label: "bad" }, { url: "https://fake.example/help", label: "Help page" }] });
           const input = await interaction.prompt({ type: "manual_code", message: "Paste the code:", placeholder: "code#state" });
+          if (input === "offline") await fetch("http://127.0.0.1:1/");
           if (input !== site.code) throw new Error(`Token exchange failed: {"error":"invalid_grant","echo":"${input}"}`);
           return credential("paste-token");
         },
@@ -633,6 +634,18 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     expect(f.woke).toHaveLength(1);
     expect(JSON.stringify(await stateOf(f, path, cookie))).not.toContain("sk-");
     expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true, signedIn: 1 });
+  });
+
+  it("says when this computer cannot connect to the provider, so the page can say what to do", async () => {
+    const { path, cookie } = await started(f);
+    const signIn = async (code: string, outcomes: number) => {
+      await http(f, "POST", `${path}login`, { body: { provider: "fake-paste", way: "oauth" }, cookie });
+      const asked = await until(f, path, cookie, (state) => state.login?.question?.type === "manual_code", "the code question");
+      await http(f, "POST", `${path}answer`, { body: { question: asked.login!.question!.id, value: code }, cookie });
+      return (await until(f, path, cookie, (state) => state.outcomes?.length === outcomes, "the outcome")).outcomes!.at(-1);
+    };
+    expect(await signIn("offline", 1)).toMatchObject({ ok: false, noConnection: true, error: "fetch failed" });
+    expect(await signIn("wrong", 2)).not.toHaveProperty("noConnection");
   });
 
   it("saves a key whose try fails for another reason, and says why", async () => {

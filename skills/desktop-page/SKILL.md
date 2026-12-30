@@ -174,7 +174,7 @@ Check it: a screenshot of `:2` shows the browser, `pots page desktop` makes a li
 - A program that is not DPI-aware sees a scaled screen, in screenshots and in mouse coordinates: at 150%, a 2560×1440 monitor is 1707×960 to it. Make your scripts DPI-aware first (in PowerShell, user32's `SetProcessDpiAwarenessContext(-4)`) to work in real pixels.
 - With several monitors, coordinates can be negative: a monitor to the left of the main one starts at x = −2560, for example.
 - UI Automation, Windows' accessibility interface, finds a window's buttons and fields by name, reads them and clicks them. Where an app supports it well, it is fast and exact. Where it misses controls or names, use screenshots and the mouse.
-- PowerShell runs a script file only with `-ExecutionPolicy Bypass` (`powershell -NoProfile -ExecutionPolicy Bypass -File script.ps1`), unless the policy was changed. PowerShell can log the text of a script that uses Add-Type: keep secrets out of script text.
+- PowerShell runs a script file only with `-ExecutionPolicy Bypass` (`powershell -NoProfile -ExecutionPolicy Bypass -Command "& './script.ps1'"`), unless the policy was changed. With `-File` in its place, 360 can delete the script. PowerShell can log the text of a script that uses Add-Type: keep secrets out of script text.
 - Windows' prompts (UAC) and the windows of programs that run as administrator take no input from programs that run as this user. `pots admin` runs a command as administrator without the prompt.
 
 ## When you drive a Linux desktop

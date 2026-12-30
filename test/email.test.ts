@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import fc from "fast-check";
 import { simpleParser } from "mailparser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,7 +16,7 @@ vi.mock("mailparser", async (original) => {
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
-import { conversationName, replySubject } from "../src/channels/email/mail.ts";
+import { conversationName, readMail, replySubject } from "../src/channels/email/mail.ts";
 import { type ChannelAdapter, type ChannelConfig, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
 import { noAnswer } from "../src/core/not-connected.ts";
 import { MessageLog } from "../src/gateway/log.ts";
@@ -93,6 +94,28 @@ const peeks = () =>
 
 const one = async (raw: unknown): Promise<Happening> => (await channel!.translate(raw))[0]!;
 const state = () => JSON.parse(readFileSync(join(dir, "channels", "email.json"), "utf8"));
+
+// A mail program sends a long line of format=flowed text in parts that end in a space, each part with the line's quote marks: https://www.rfc-editor.org/rfc/rfc3676#section-4
+function flowed(text: string, delsp: boolean): string {
+  const cutAt = (rest: string) => {
+    if (rest.length <= 60) return -1;
+    for (let at = 40; at < rest.length; at++) if (!/[ >\udc00-\udfff]/.test(rest[at]!) && (delsp || rest[at - 1] === " ")) return at;
+    return -1;
+  };
+  return text
+    .split("\n")
+    .flatMap((line) => {
+      const quote = /^>+ ?/.exec(line)?.[0] ?? "";
+      const parts: string[] = [];
+      let rest = line.slice(quote.length);
+      for (let cut = cutAt(rest); cut !== -1; cut = cutAt(rest)) {
+        parts.push(rest.slice(0, cut) + (delsp ? " " : ""));
+        rest = rest.slice(cut);
+      }
+      return [...parts, rest].map((part) => (quote ? quote + part : /^( |>|From )/.test(part) ? ` ${part}` : part));
+    })
+    .join("\r\n");
+}
 
 const MISSING = /^the Sent folder does not have the email; it may have gone through/;
 
@@ -305,6 +328,32 @@ describe("email channel: receiving", () => {
     const reply = await one(stored[1]!.raw);
     expect(reply.text).toContain(text);
     expect(reply.text).not.toContain("left out");
+  });
+
+  it("reads every line of a reply as the sender wrote it, its quotes too, for random lines sent in base64, quoted-printable or format=flowed", async () => {
+    const words = fc.array(fc.constantFrom("Thanks.", "New requirement:", "谢谢。", "新的要求：", "Cancel Friday deployment.", "取消周五的部署。", "a", "中文", "x=y", "=3D", "=?utf-8?q?x?=", "?", "-", "*", "|", "<b>", "From"), {
+      minLength: 1,
+      maxLength: 12,
+    });
+    const line = fc.oneof(
+      words.map((said) => said.join(" ")),
+      fc.tuple(fc.constantFrom("> ", ">", ">> ", "> > "), words).map(([quote, said]) => quote + said.join(" ")),
+      fc.constantFrom("", ">", "On Tue, Dec 9, 2026 at 3:00 PM Colin <colin@example.com> wrote:", "在 2026年12月9日 15:00，Colin 写道：", "-- ", "  - item", "From here on", "."),
+    );
+    const encoding = fc.constantFrom("as nodemailer picks", "base64", "quoted-printable", "flowed", "flowed with delsp");
+    await fc.assert(
+      fc.asyncProperty(fc.array(line, { minLength: 1, maxLength: 8 }), encoding, async (lines, how) => {
+        const text = lines.join("\n");
+        fc.pre(text.trim() !== "");
+        const flowedType = `text/plain; charset=utf-8; format=flowed${how === "flowed with delsp" ? "; delsp=yes" : ""}`;
+        const message = how.startsWith("flowed")
+          ? { raw: `From: ${COLIN}\r\nTo: ${BOT}\r\nSubject: Re: Plan\r\nMIME-Version: 1.0\r\nContent-Type: ${flowedType}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${flowed(text, how === "flowed with delsp")}\r\n` }
+          : { from: COLIN, to: BOT, subject: "Re: Plan", text, ...(how === "as nodemailer picks" ? {} : { textEncoding: how }) };
+        const { mail } = await readMail(await email(message), Date.parse("2026-12-09T03:00:00Z"));
+        expect(mail.text).toBe(text.trimEnd());
+      }),
+      { numRuns: 300 },
+    );
   });
 
   it("keeps the quote of an email the log keeps only cut", async () => {

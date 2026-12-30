@@ -214,10 +214,16 @@ test.skipIf(process.platform === "linux")("on a Mac or Windows, words of any lan
   }
 }, 60_000);
 
-test("speech is made in pieces, the first one short, so that people hear the start soon", () => {
-  expect(sentences("我觉得偏多。一个季度十二万，等于每个月四万，一般的小团队用不了这么多。")).toEqual(["我觉得偏多。", "一个季度十二万，等于每个月四万，", "一般的小团队用不了这么多。"]);
-  expect(sentences("It costs 3.5 dollars. See **the plan** at [our page](https://pots.example/plan).")).toEqual(["It costs 3.5 dollars.", "See the plan at our page."]);
-  expect(sentences("Run this:\n```bash\nnpm install\n```")).toEqual(["Run this:", "npm install"]);
+test("speech is made in whole sentences, and a short one goes with the next, the last one with the one before", () => {
+  expect(sentences("明白：活还是各自负责的人干，我负责把所有 bot 的事整理好汇报给你，跟你讨论。Theo 那件我会后去 Probe 的记录里看，整理好发你。这条我想记进我的规则里，可以吗？")).toEqual([
+    "明白：活还是各自负责的人干，我负责把所有 bot 的事整理好汇报给你，跟你讨论。",
+    "Theo 那件我会后去 Probe 的记录里看，整理好发你。",
+    "这条我想记进我的规则里，可以吗？",
+  ]);
+  expect(sentences("好。会后我让 Bob 把你刚录的 OBS 视频传过来。这个会结束后我就发你。还有别的要说吗？")).toEqual(["好。会后我让 Bob 把你刚录的 OBS 视频传过来。", "这个会结束后我就发你。还有别的要说吗？"]);
+  expect(sentences("It costs 3.5 dollars. See **the plan** at [our page](https://pots.example/plan). Thanks.")).toEqual(["It costs 3.5 dollars. See the plan at our page. Thanks."]);
+  expect(sentences("Run this:\n```bash\nnpm install\n```")).toEqual(["Run this: npm install"]);
+  expect(sentences("好。")).toEqual(["好。"]);
 });
 
 test.each([

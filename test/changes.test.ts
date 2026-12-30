@@ -22,6 +22,11 @@ const BEFORE = {
   "src/main.ts": 'export const mac = process.platform === "darwin";\nexport const port = 8080;\n',
   "src/bot/bot.ts": 'export const name = "Ada";\n',
   "src/cli/service.ts": 'export const manager = process.platform === "darwin" ? "launchd" : "systemd";\n',
+  "src/bot/machine.ts": "export const cores = 8;\n",
+  "src/channels/imessage/mac.ts": "export const AGAIN_MS = 2_000;\n",
+  "src/channels/imessage/imsg.ts": 'export const command = "imsg";\n',
+  "src/channels/imessage/photon.ts": "export const PAGE_SIZE = 200;\n",
+  "AGENTS.md": "A pull request waits for macOS when it changes a file that names `darwin`.\n",
   "package-lock.json": lockfile("2.12.2", "0.25.0"),
 };
 
@@ -64,7 +69,13 @@ describe("whether a pull request's tests wait for macOS", () => {
   it("not for a file that does not name darwin, nor for a package of every system in package-lock.json", () => {
     expect(macos({ "src/bot/bot.ts": 'export const name = "Grace";\n' })).toBe("false");
     expect(macos({ "src/channels/telegram/index.ts": "export const limit = 4096;\n" })).toBe("false");
+    expect(macos({ "src/bot/machine.ts": "export const cores = 16;\n" })).toBe("false");
+    expect(macos({ "src/channels/imessage/photon.ts": "export const PAGE_SIZE = 100;\n" })).toBe("false");
     expect(macos({ "package-lock.json": lockfile("2.15.2", "0.25.0") })).toBe("false");
+  });
+
+  it("not for Markdown that names darwin", () => {
+    expect(macos({ "src/bot/bot.ts": 'export const name = "Grace";\n', "AGENTS.md": "A pull request waits for macOS when a file names `darwin`.\n" })).toBe("false");
   });
 
   it("for a file that names darwin before or after the change, also on a line the change leaves alone", () => {
@@ -74,8 +85,11 @@ describe("whether a pull request's tests wait for macOS", () => {
     expect(macos({ "src/bot/bot.ts": 'export const name = process.platform === "darwin" ? "Mac" : "Ada";\n' })).toBe("true");
   });
 
-  it("for a file in src/macos/, and for a line of package-lock.json that names darwin", () => {
+  it("for a file whose path names mac, macos or imsg, and for a line of package-lock.json that names darwin", () => {
     expect(macos({ "src/macos/lock.ts": "export const locked = false;\n" })).toBe("true");
+    expect(macos({ "src/channels/imessage/mac.ts": "export const AGAIN_MS = 2_500;\n" })).toBe("true");
+    expect(macos({ "src/channels/imessage/imsg.ts": 'export const command = "/opt/homebrew/bin/imsg";\n' })).toBe("true");
+    expect(macos({ "test/imessage-mac.test.ts": "export const chats = 2;\n" })).toBe("true");
     expect(macos({ "package-lock.json": lockfile("2.12.2", "0.25.1") })).toBe("true");
   });
 

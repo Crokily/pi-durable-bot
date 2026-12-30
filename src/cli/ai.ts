@@ -204,6 +204,7 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     const terminal = yield* Effect.context<Prompt.Environment>();
     const pi = yield* Effect.promise(piModels);
     const deviceId = yield* Effect.promise(() => pi.piDeviceId());
+    const { CredentialSynchronizationError } = yield* Effect.promise(() => import("@earendil-works/pi-coding-agent"));
     const interaction =
       type === "api_key"
         ? pi.tryingKeys(models, providerId, terminalInteraction(terminal), yield* Effect.promise(() => pi.piDefaultModel(providerId).catch(() => undefined)), (model) => console.log(words().trying(model)))
@@ -211,7 +212,7 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     const error = yield* Effect.promise(() =>
       models.login(providerId, type, interaction, { getDeviceId: () => deviceId }).then(
         () => undefined,
-        (error: unknown) => error,
+        (error: unknown) => (error instanceof CredentialSynchronizationError ? undefined : error),
       ),
     );
     if (error === undefined) {

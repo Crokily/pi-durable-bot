@@ -84,13 +84,14 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
     expect(trace).toContain(`event=${id}`);
   });
 
-  it("wakes the bot for a one-to-one DM without a mention", async () => {
+  it("wakes the bot for a one-to-one DM without a mention, and the wake ends with the secretary's line", async () => {
     await setUp();
     const id = gateway.say("dm-alice", "alice", "are you there?");
 
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     expect(gateway.sent()[0]).toMatchObject({ place: "dm-alice", text: "ack: [wake] DM" });
     expect(event(`dm-alice/${id}`)?.wake).toBe("dm");
+    expect(wakes(model)[0]).toMatch(/\nYou are the secretary between the people who wrote to you and the agents who think\. [^\n]+$/);
   });
 
   it("groups messages that come close together into one wake", async () => {
@@ -491,6 +492,7 @@ describe("routines", { timeout: 60_000 }, () => {
     expect(wake).toMatch(/^\[wake\] timed wake from inbox-watch: a command on this computer, not a person in a channel, set it with pots wake at .+\. Its note is what that command wrote\n/);
     expect(wake).toContain("\nNote: Subject: you set this wake yourself\n");
     expect(wake).not.toContain("you set it");
+    expect(wake).not.toContain("You are the secretary");
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'inbox-watch' AND result = 'exit' AND exit_code = 0").length >= 3, { what: "three runs" });
     await potsOk("routine", "remove", "inbox-watch");
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'inbox-watch' AND result = 'running'").length === 0, { what: "the last run to end" });

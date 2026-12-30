@@ -7,7 +7,8 @@ import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
 import { StoppedLinks } from "./stopped.ts";
 import type { DesktopGeometry } from "./displays.ts";
-import { type Download, ensureCloudflared } from "./cloudflared.ts";
+import { ensureCloudflared } from "./cloudflared.ts";
+import { answerDue, type Download, StillDownloading } from "../core/download.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import type { PageServerStatus, Via } from "./status.ts";
 import { PageRequests } from "./server.ts";
@@ -16,7 +17,7 @@ import type { Language } from "../core/language.ts";
 import { SETUP_OWNER, type SetupLinks, setupPaths } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
 import type { Scope } from "./links.ts";
-import { QuickTunnel, StillDownloading, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
+import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
 
 const KIT_DIR = fileURLToPath(new URL("../../kit/", import.meta.url));
 const RETRY_MS = 30_000;
@@ -248,7 +249,7 @@ export class PageHost {
     return origins;
   }
 
-  async #address(start: boolean): Promise<Address> {
+  async #address(start: boolean, due?: AbortSignal): Promise<Address> {
     const settings = readSettings(this.#options.settingsFile);
     if (settings.publicUrl) {
       if (this.#tunnel) {
@@ -270,7 +271,7 @@ export class PageHost {
       ...this.#options.tunnel,
     });
     const tunnel = this.#tunnel;
-    return { base: await tunnel.ensure(), via: "quick-tunnel", ...(tunnel.showRetryNote ? { unconfirmed: true } : {}) };
+    return { base: await tunnel.ensure(due), via: "quick-tunnel", ...(tunnel.showRetryNote ? { unconfirmed: true } : {}) };
   }
 
   async #base(input: { local: boolean; lan?: boolean }): Promise<Address> {
@@ -379,10 +380,11 @@ export class PageHost {
     input: { text: string; input?: string; area?: string; minutes?: number; person?: string },
   ): Promise<DesktopGeometry & { link: string; url: string; expires: string; via: Via; note?: string }> {
     this.#ready();
-    const made = await bot.desktop.create(input);
+    const due = answerDue();
+    const made = await bot.desktop.create(input, due);
     let address: Address;
     try {
-      address = await this.#address(true);
+      address = await this.#address(true, due);
     } catch (error) {
       await bot.revoke(made.id);
       throw error;

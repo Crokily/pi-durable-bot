@@ -105,10 +105,10 @@ describe("a new bot's first start", () => {
     expect(withLogoutNote(wake, undefined)).not.toMatch(/linger|logs out/);
   });
 
-  it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {
+  it("finishes the setup first, in two steps, and keeps what is left of it in notes.md", () => {
     const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
     expect(wake).toContain("First finish your setup with mia, before other work. It has 2 steps: screen access, then the chat app.");
-    expect(wake).toContain("Keep the setup's checklist in notes.md");
+    expect(wake).toContain("Keep in notes.md one line for each step that is left and for each thing they asked for on the way, and read it when they come back after a break.");
     expect(wake).toContain("that mia chose an app is their consent, so you allow and approve what it asks of them.");
     expect(wake).toContain("remind them once in your terminal channel: which step waits on them, and that pots chat brings them back. When they come back, go on from that step.");
     expect(wake).toContain("did not say yet what you are for: you learn it after the setup.");

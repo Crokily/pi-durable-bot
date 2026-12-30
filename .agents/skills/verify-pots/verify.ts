@@ -344,17 +344,13 @@ async function serveModel(run: Run, custom: string | undefined): Promise<void> {
   type Answer = NonNullable<Parameters<typeof support.startFakeModel>[0]>;
   const script = custom ? ((await import(pathToFileURL(resolve(custom)).href)) as { default: Answer }).default : support.coworker;
   const log = join(run.evidence, "model.jsonl");
-  // Memory passes and tidies go to a script of yours too; without one they get the fake model's own answers.
-  const memory: Answer = custom ? script : (req) => ({ text: support.isTidy(req) ? "Nothing changed." : "Nothing to save." });
-  const logged =
-    (answer: Answer): Answer =>
-    async (req, key) => {
-      const reply = await answer(req, key);
-      const kind = support.isMemoryPass(req) || support.isTidy(req) ? "memory" : support.isChild(req) ? "child" : support.isPing(req) ? "ping" : support.isJudge(req) ? "judge" : "agent";
-      appendFileSync(log, `${JSON.stringify({ at: new Date(req.at).toISOString(), kind, model: req.model, ...(req.pictures.length ? { pictures: req.pictures } : {}), last: support.lastUser(req).slice(0, 4000), reply })}\n`);
-      return reply;
-    };
-  const model = await support.startFakeModel(logged(script), { memory: logged(memory) });
+  const logged: Answer = async (req, key) => {
+    const reply = await script(req, key);
+    const kind = support.isChild(req) ? "child" : support.isPing(req) ? "ping" : support.isJudge(req) ? "judge" : "agent";
+    appendFileSync(log, `${JSON.stringify({ at: new Date(req.at).toISOString(), kind, model: req.model, ...(req.pictures.length ? { pictures: req.pictures } : {}), last: support.lastUser(req).slice(0, 4000), reply })}\n`);
+    return reply;
+  };
+  const model = await support.startFakeModel(logged);
   writeFileSync(join(run.dir, "model.url"), model.url);
 }
 

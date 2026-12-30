@@ -6,11 +6,11 @@ export const within = (ms: number): TimeLimit => AbortSignal.timeout(ms) as Time
 export const either = (limit: TimeLimit, ...others: readonly (AbortSignal | undefined)[]): TimeLimit =>
   AbortSignal.any([limit, ...others.filter((other) => other !== undefined)]) as TimeLimit;
 
-export function untilAnswer(ms: number, late: string): { readonly limit: TimeLimit; readonly answered: () => void } {
+export function untilAnswer(ms: number, late: string): { readonly limit: TimeLimit; readonly answered: () => void; readonly heard: () => void } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(late)), ms);
   timer.unref();
-  return { limit: controller.signal as TimeLimit, answered: () => clearTimeout(timer) };
+  return { limit: controller.signal as TimeLimit, answered: () => clearTimeout(timer), heard: () => timer.refresh() };
 }
 
 export const request = (url: string | URL, init: RequestInit & { readonly signal: TimeLimit }): Promise<Response> => fetch(url, init);

@@ -139,7 +139,7 @@ export class BotDesktop {
     return this.#options.leases?.() ?? ScreenLeases.shared();
   }
 
-  async #withTarget<T>(work: (target: VncTarget) => Promise<T>): Promise<T> {
+  async #withTarget<T>(work: (target: VncTarget) => Promise<T>, due?: AbortSignal): Promise<T> {
     const vnc = this.#options.vnc();
     if (vnc) {
       if (!vnc.passwordFile) return work({ port: vnc.port, password: undefined });
@@ -155,7 +155,7 @@ export class BotDesktop {
         'bot.json has no "vnc": a desktop page needs a VNC server that shows your screen on this computer, set as "vnc": {"port": 5900, "passwordFile": "vnc.env"}; the desktop-page skill says how to set one up',
       );
     }
-    const use = await own.acquire();
+    const use = await own.acquire({ due });
     try {
       return await work(use.target);
     } finally {
@@ -163,11 +163,14 @@ export class BotDesktop {
     }
   }
 
-  async layout(): Promise<DesktopGeometry> {
-    return desktopGeometry(await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS)));
+  async layout(due?: AbortSignal): Promise<DesktopGeometry> {
+    return desktopGeometry(await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS), due));
   }
 
-  async create(input: { text: string; input?: string; area?: string; minutes?: number; person?: string }): Promise<DesktopGeometry & { id: string; token: string; expiresAt: number }> {
+  async create(
+    input: { text: string; input?: string; area?: string; minutes?: number; person?: string },
+    due?: AbortSignal,
+  ): Promise<DesktopGeometry & { id: string; token: string; expiresAt: number }> {
     const text = input.text.trim();
     if (!text) throw new Error("--text is required: what the person should do on your screen, and when to press Done");
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
@@ -177,7 +180,7 @@ export class BotDesktop {
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > DESKTOP_MAX_MINUTES) throw new Error(`bad --minutes: a whole number from 1 to ${DESKTOP_MAX_MINUTES}`);
     const person = input.person?.trim() || null;
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
-    const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
+    const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS), due);
     const geometry = await desktopGeometry(layout);
     if (area) {
       const [x, y, w, h] = area;

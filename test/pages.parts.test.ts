@@ -588,7 +588,7 @@ describe("the Quick Tunnel", () => {
       },
     });
     const asked = await quick.ensure().catch((error: unknown) => error);
-    expect(asked).toMatchObject({ controlCode: "downloading", message: "cloudflared, the program that makes the link, is still downloading (12 of 38 MB); try again in a minute" });
+    expect(asked).toMatchObject({ controlCode: "downloading", message: "still downloading cloudflared, the program that makes the link (12 of 38 MB)" });
     expect(quick.download).toEqual({ received: 12_100_000, total: 37_667_293 });
     download.resolve();
     expect(await quick.ensure()).toBe("https://run-1-fake.trycloudflare.com");

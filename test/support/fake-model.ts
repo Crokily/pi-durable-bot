@@ -30,7 +30,7 @@ export interface FakeModel {
 
 export async function startFakeModel(
   script: (request: FakeRequest, key?: string) => FakeReply | Promise<FakeReply> = coworker,
-  options: { delayMs?: number; memory?: (request: FakeRequest, key?: string) => FakeReply | Promise<FakeReply>; promptTokens?: number | (() => number) } = {},
+  options: { delayMs?: number; promptTokens?: number | (() => number) } = {},
 ): Promise<FakeModel> {
   const requests: FakeRequest[] = [];
   let calls = 0;
@@ -52,7 +52,7 @@ export async function startFakeModel(
       const request = { ...toRequest(body), ...(typeof session === "string" ? { session } : {}), ...app };
       requests.push(request);
       if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
-      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request, key) : await script(request, key);
+      const reply = await script(request, key);
       if (res.destroyed) return;
       if ("fail" in reply) {
         res.writeHead(reply.fail.status, { "content-type": "application/json", ...reply.fail.headers });
@@ -122,7 +122,7 @@ export function judgeRequests(model: FakeModel): FakeRequest[] {
 }
 
 export function agentRequests(model: FakeModel): FakeRequest[] {
-  return model.requests.filter((request) => !isJudge(request) && !isMemoryPass(request) && !isTidy(request) && !isPing(request));
+  return model.requests.filter((request) => !isJudge(request) && !isPing(request));
 }
 
 export function isPing(request: FakeRequest): boolean {
@@ -133,20 +133,8 @@ export function lastUser(request: FakeRequest): string {
   return request.messages.findLast((message) => message.role === "user")?.content ?? "";
 }
 
-export function isMemoryPass(request: FakeRequest): boolean {
-  return lastUser(request).startsWith("You are now acting as the memory extraction subagent");
-}
-
 export function isChild(request: FakeRequest): boolean {
   return request.system.includes("You are a child agent of");
-}
-
-export function isTidy(request: FakeRequest): boolean {
-  return lastUser(request).startsWith("# Memory tidy");
-}
-
-function noMemory(request: FakeRequest): FakeReply {
-  return { text: isTidy(request) ? "Nothing changed." : "Nothing to save." };
 }
 
 export function wakes(model: FakeModel): string[] {

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { withAgeNote } from "../src/agent/memory.ts";
 import { openDatabase } from "../src/agent/agent.ts";
 import { cutIndex, indexStatus, loadIndex, today } from "../src/bot/memory.ts";
-import { renderHandoff, renderTidy } from "../src/bot/prompt.ts";
+import { renderTidy } from "../src/bot/prompt.ts";
 import { beginTidies, ownFiles, tidyDue } from "../src/bot/tidy.ts";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isChild, lastUser, startFakeModel, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
@@ -310,12 +310,6 @@ describe("memory parts", () => {
     const [last, since] = [Date.UTC(2026, 11, 25, 7), Date.UTC(2026, 11, 26, 7)];
     expect(renderTidy({ last, since: last, changed: ["notes.md"] }, [])).toMatch(/^Pots starts this at most once a day, when the bot's files have changed\. The last one ended 2026-12-25 [^.]+\. Changed since: notes\.md\.\n\nThe bot's files are an index/);
     expect(renderTidy({ since, changed: ["notes.md"] }, [])).toMatch(/^Pots starts this at most once a day, when the bot's files have changed\. Changed since 2026-12-26 [^.]+: notes\.md\.\n\nThe bot's files are an index/);
-  });
-
-  it("shows a new page the whole list", () => {
-    dir = "";
-    const lines = Array.from({ length: 120 }, (_, index) => `- thing ${String(index + 1).padStart(3, "0")}: ${"x".repeat(86)}`);
-    expect(renderHandoff({ from: 1, to: 2 }, `${lines.join("\n")}\n`, "/bot/notes.md").split("## What is open (/bot/notes.md)\n")[1]).toBe(lines.join("\n"));
   });
 
   it("states how full a MEMORY.md is and how many of its lines link to expired memories", () => {

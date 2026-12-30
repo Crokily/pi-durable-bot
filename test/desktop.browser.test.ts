@@ -2,13 +2,14 @@ import { connect } from "node:net";
 import { pipeline } from "node:stream";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createWebSocketStream, WebSocketServer } from "ws";
+import type { Language } from "../src/core/language.ts";
 import { renderDesktopPage } from "../src/pages/desktop-page.ts";
 import { chromePath, startChrome } from "./support/chrome.ts";
 import { FakeVnc, SECURITY_NONE } from "./support/vnc.ts";
 
 const path = chromePath();
 
-async function serveDesktop(resizable = false, area: [number, number, number, number] = [3750, 1305, 180, 26]) {
+async function serveDesktop(resizable = false, area: [number, number, number, number] = [3750, 1305, 180, 26], lang: Language = "en") {
   const chrome = await startChrome(path!);
   onTestFinished(() => chrome.stop());
   const size = resizable ? { width: 1280, height: 800 } : { width: 5120, height: 2003 };
@@ -25,7 +26,7 @@ async function serveDesktop(resizable = false, area: [number, number, number, nu
   const link = { state: "open" as const, mine: false, now, expires: now + 900_000, resizable, size: null };
   const html = renderDesktopPage(
     { ...link, id: "D1", text: "Enter the code", input: "code", area, minutes: 15, expiresAt: link.expires, startedAt: null, madeFor: null },
-    "Ada", { lang: "en", quickTunnel: false, remote: "darwin" },
+    "Ada", { lang, quickTunnel: false, remote: "darwin" },
   );
   const url = chrome.serve(html);
   chrome.serveFile(url, "state", JSON.stringify(link));
@@ -55,6 +56,23 @@ async function openPhone(area?: [number, number, number, number], viewport = { w
   await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width));
   return { page, touch, tap, center, project, vnc };
 }
+
+it.skipIf(!path)("the browser fills the link's end and its minutes into the page's words, in each language", { timeout: 60_000 }, async () => {
+  const lines: Record<Language, [RegExp, RegExp]> = {
+    en: [/^The link works until \d{2}:\d{2}\s[AP]M · 15 minutes after Start$/, /^The link ends at \d{2}:\d{2}\s[AP]M · only this device can use it$/],
+    zh: [/^链接 \d{2}:\d{2} 后失效 · 开始后有 15 分钟$/, /^链接 \d{2}:\d{2} 后失效 · 只有这台设备能用$/],
+    pt: [/^O link expira às \d{2}:\d{2} · 15 minutos depois de começar$/, /^O link expira às \d{2}:\d{2} · só este dispositivo pode usá-lo$/],
+  };
+  for (const lang of ["en", "zh", "pt"] as const) {
+    const { chrome, url, size } = await serveDesktop(false, undefined, lang);
+    const page = await chrome.openUrl(url);
+    const text = (id: string) => page.eval<string>(`document.getElementById('${id}').textContent`);
+    await vi.waitFor(async () => expect(await text("start-meta")).toMatch(lines[lang][0]));
+    await page.eval(`document.getElementById('start-button').click()`);
+    await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width));
+    await vi.waitFor(async () => expect(await text("hint-meta")).toMatch(lines[lang][1]));
+  }
+});
 
 it.skipIf(!path)("a phone can find and tap a field on the second display without dragging the desktop", { timeout: 60_000 }, async () => {
   const { page, touch, tap, project, vnc } = await openPhone();

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Console, Effect } from "effect";
 import { POTS_HOME } from "../core/home.ts";
-import { type Download, downloaded } from "../pages/cloudflared.ts";
+import { type Download, downloaded } from "../core/download.ts";
 import { openBrowser } from "./ai.ts";
 import { gatewayCall } from "./control.ts";
 import { words } from "./words.ts";

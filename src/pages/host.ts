@@ -7,7 +7,8 @@ import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
 import { StoppedLinks } from "./stopped.ts";
 import type { DesktopGeometry } from "./displays.ts";
-import { type Download, ensureCloudflared } from "./cloudflared.ts";
+import { ensureCloudflared } from "./cloudflared.ts";
+import { type Download, StillDownloading } from "../core/download.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import type { PageServerStatus, Via } from "./status.ts";
 import { PageRequests } from "./server.ts";
@@ -16,7 +17,7 @@ import type { Language } from "../core/language.ts";
 import { SETUP_OWNER, type SetupLinks, setupPaths } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
 import type { Scope } from "./links.ts";
-import { QuickTunnel, StillDownloading, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
+import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
 
 const KIT_DIR = fileURLToPath(new URL("../../kit/", import.meta.url));
 const RETRY_MS = 30_000;

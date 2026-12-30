@@ -433,7 +433,7 @@ process.stdout.write(wav);`,
     useMeetScript();
     const channel = await open({ voice: voiceThatReads(/[a-z]/gi, "a short noise") });
     const { place } = await join_(channel);
-    await channel.send(place, "The plan is ready. 今天是星期四，明天我们开始。", "s1");
+    await channel.send(place, "The plan is ready for Friday. 今天是星期四，明天我们开始。", "s1");
     expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringMatching(/"今天是星期四，明天我们开始。"$/) });
   });
 
@@ -441,12 +441,12 @@ process.stdout.write(wav);`,
     useMeetScript();
     const channel = await open({ voice: voiceThatReads(/[a-z]/gi, "no sound") });
     const { place } = await join_(channel);
-    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。今天是星期四。See you tomorrow.", "s1");
+    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。今天是星期四，我们下午三点开会。See you all tomorrow morning.", "s1");
     const nobodyHeard = await until(() => {
       const told = happened.filter((each) => each.mentionsMe && each.text?.startsWith("Nobody heard these words of yours"));
       return told.length === 2 && told;
     });
-    expect(nobodyHeard.map((each) => each.text!.slice(each.text!.indexOf('"')))).toEqual(['"今天是星期四。"', '"我把 合并了 里发你链接"']);
+    expect(nobodyHeard.map((each) => each.text!.slice(each.text!.indexOf('"')))).toEqual(['"今天是星期四，我们下午三点开会。"', '"我把 合并了 里发你链接"']);
     await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'said')"));
     expect(happened.filter((each) => each.kind === "edit")).toEqual([]);
   });

@@ -1,4 +1,4 @@
-// What the bot says in a call: its messages in order, each in pieces of a clause or so, as its voice makes them. A message
+// What the bot says in a call: its messages in order, each in pieces of a sentence or so, as its voice makes them. A message
 // waits for a pause of the others, is said, and is held while someone else speaks; then it goes on by itself.
 // It takes times and gives events, and asks for sound with play and hush, so a test can run it without any.
 globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 500, breath = 300, wordless = 2_000, away = 30_000, patience = 8_000, late = 15_000 } = {}) => {
@@ -49,7 +49,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
     return gone.length > 0;
   };
 
-  // It goes on from the beginning of the clause, so that people hear a whole one, but only once: a clause that is held
+  // It goes on from the beginning of the piece, so that people hear a whole sentence, but only once: a piece that is held
   // again goes on from where it was, and so it comes to its end however often someone speaks.
   const hold = (t) => {
     const [message] = messages;

@@ -106,8 +106,7 @@ export async function transcribed(command: string, wav: Buffer, env: NodeJS.Proc
   return (await run(command, undefined, wav, env)).toString("utf8").trim();
 }
 
-const SHORTEST = 12;
-const CLAUSE = 24;
+const SHORTEST = 24;
 
 const width = (text: string): number => [...text].reduce((sum, char) => sum + (/[\u2e80-\uffef]/.test(char) ? 2 : 1), 0);
 
@@ -134,13 +133,7 @@ export function longEnough(words: string): string {
   return out;
 }
 
-function add(out: string[], text: string): void {
-  const part = text.replace(/\s+/g, " ").trim();
-  if (!/[\p{L}\p{N}]/u.test(part)) return;
-  const last = out.at(-1);
-  if (last !== undefined && out.length > 1 && width(last) < SHORTEST) out[out.length - 1] = `${last} ${part}`;
-  else out.push(part);
-}
+const spokenAs = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 const comparable = (words: string) =>
   words
@@ -159,16 +152,14 @@ export function sentences(text: string): string[] {
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[*_`#>|]+/g, " ");
   const out: string[] = [];
+  let part = "";
   for (const [sentence] of spoken.matchAll(/[^。！？!?；;\n.]+(?:\.(?!\s|$)[^。！？!?；;\n.]*)*[。！？!?；;.\n]*/g)) {
-    let part = "";
-    for (const clause of sentence.split(/(?<=[，、：—])|(?<=[,:]\s)/)) {
-      part += clause;
-      if (width(part) >= CLAUSE) {
-        add(out, part);
-        part = "";
-      }
-    }
-    add(out, part);
+    part += sentence;
+    if (width(spokenAs(part)) < SHORTEST) continue;
+    out.push(part);
+    part = "";
   }
-  return out;
+  if (out.length) out[out.length - 1] += part;
+  else out.push(part);
+  return out.map(spokenAs).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
 }

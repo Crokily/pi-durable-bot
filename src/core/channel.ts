@@ -78,6 +78,17 @@ export function nestedOf(authors: readonly (Address | undefined)[], raw: unknown
   return { nested: { ...(first !== undefined && authors.every((author) => author === first) ? { person: first } : {}), raw } };
 }
 
+export function quietLogger(log: ChannelSink["log"], prefix: string) {
+  const logger = {
+    debug: () => {},
+    info: () => {},
+    warn: (message: string, data?: unknown) => log(`${prefix}: ${message}`, { data: String(data ?? "") }),
+    error: (message: string, data?: unknown) => log(`${prefix}: ${message}`, { data: String(data ?? "") }),
+    child: () => logger,
+  };
+  return logger;
+}
+
 export interface FormOpening {
   readonly form: string;
   readonly extra?: string;

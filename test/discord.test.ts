@@ -209,7 +209,6 @@ describe("Discord channel", () => {
     const stored = await gateway([
       ["MESSAGE_CREATE", message({ id: "501", content: "first" })],
       ["MESSAGE_CREATE", message({ id: "502", author: BOT, content: "mine", nonce: "abc" })],
-      ["TYPING_START", { channel_id: "20", user_id: ALICE.id, timestamp: 1 }],
       ["MESSAGE_CREATE", message({ id: "503", content: "third" })],
     ], 3);
     expect(stored.map((event) => event.raw.d.id)).toEqual(["501", "502", "503"]);

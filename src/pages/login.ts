@@ -159,7 +159,6 @@ export interface LoginView {
   readonly expiresAt: number;
   readonly startedAt: number | null;
   readonly mine: boolean;
-  readonly madeFor: string | null;
   readonly signedIn: number;
   readonly scope: Scope;
 }
@@ -381,7 +380,6 @@ export class BotLogins {
       expiresAt: row.expires_at,
       startedAt: row.started_at,
       mine: this.#mine(row, secret),
-      madeFor: row.made_for,
       scope: scopeOf(row),
     };
   }

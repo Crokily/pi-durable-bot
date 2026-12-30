@@ -360,7 +360,7 @@ export class SetupLinks {
   async local(
     token: string,
     secret: string | undefined,
-    input: { server: unknown; baseUrl: unknown; apiKey?: unknown; model?: unknown; contextWindow?: unknown; replace?: unknown },
+    input: { server: unknown; baseUrl: unknown; apiKey?: unknown; model?: unknown },
   ): Promise<Answer<{ models: { id: string; name: string }[] } | { model: string; name: string }>> {
     const server = LOCAL_SERVERS.find((item) => item.provider === input.server);
     if (!server) return refused(400, "invalid", `"server" must be one of ${LOCAL_SERVERS.map((item) => item.provider).join(", ")}.`);
@@ -368,8 +368,7 @@ export class SetupLinks {
     const baseUrl = text(input.baseUrl);
     const apiKey = text(input.apiKey);
     const modelId = text(input.model);
-    const contextWindow = input.contextWindow === undefined ? undefined : Number(input.contextWindow);
-    const problem = localProblem({ baseUrl, apiKey, ...(modelId ? { modelId, ...(contextWindow !== undefined ? { contextWindow } : {}) } : {}) });
+    const problem = localProblem({ baseUrl, apiKey, ...(modelId ? { modelId } : {}) });
     if (problem) return refused(400, "invalid", problem);
     return this.#act(token, secret, async (own) => {
       if (!modelId) {
@@ -381,7 +380,7 @@ export class SetupLinks {
       }
       let added: Awaited<ReturnType<typeof addLocalModel>>;
       try {
-        added = await addLocalModel(this.#models(), { provider: server.provider, baseUrl, apiKey, modelId, ...(contextWindow !== undefined ? { contextWindow } : {}), replace: input.replace === true });
+        added = await addLocalModel(this.#models(), { provider: server.provider, baseUrl, apiKey, modelId });
       } catch (error) {
         return refused(400, "invalid", safeReason(error, [apiKey]));
       }

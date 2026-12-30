@@ -1037,7 +1037,7 @@ describe("Feishu channel: chat Typing reactions", () => {
   it("connects without waiting for old hints and looks up only its own reaction after a crash", async () => {
     const { fake, dir, stop } = await connect();
     await stop();
-    writeFileSync(join(dir, "channels", "feishu.json"), JSON.stringify({ typing: [at] }));
+    writeFileSync(join(dir, "channels", "feishu.json"), JSON.stringify({ typing: { [at]: 0 } }));
     const list = Promise.withResolvers<unknown>();
     fake.route("GET", path, () => list.promise);
     fake.route("DELETE", `${path}/r_own`, () => ({}));

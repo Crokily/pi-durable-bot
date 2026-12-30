@@ -442,7 +442,7 @@ export class PageRequests {
             : rest === "/try"
               ? await setup.try(token, secret, String(value.model ?? ""))
               : rest === "/local"
-                ? await setup.local(token, secret, { server: value.server, baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, contextWindow: value.contextWindow, replace: value.replace })
+                ? await setup.local(token, secret, { server: value.server, baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model })
                 : rest === "/handoff"
                   ? await setup.handoff(token, secret)
                   : await setup.make(token, secret, String(value.name ?? ""), pickLanguage(undefined, lang, typeof value.language === "string" ? value.language : undefined), typeof value.model === "string" ? value.model : undefined);

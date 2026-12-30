@@ -26,7 +26,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, NotSent, Unclear } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
@@ -134,7 +134,7 @@ const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
 const MAX_LENGTH = 2000;
 const CACHE_TTL_MS = 60 * 60_000;
 const DISCORD_EPOCH = 1420070400000n;
-const SKIPPED = new Set(["RESUMED", "TYPING_START"]);
+const SKIPPED = new Set(["RESUMED"]);
 const CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 
 /** The Chat SDK's Markdown converter turns any plain "@name", "@everyone" too, into "<@name>": https://github.com/vercel/chat/blob/%40chat-adapter/discord%404.47.0/packages/adapter-discord/src/markdown.ts#L65-L67 */
@@ -629,12 +629,7 @@ export class DiscordChannel implements ChannelAdapter {
     const author = answered.author;
     if (author !== undefined && author.id === this.#botUserId) return {};
     const { id, channel_id, guild_id, type, timestamp } = answered;
-    return {
-      nested: {
-        ...(author ? { person: this.person(author.id) } : {}),
-        raw: { ...message, referenced_message: { id, channel_id, guild_id, type, timestamp, author } },
-      },
-    };
+    return nestedOf([author ? this.person(author.id) : undefined], { ...message, referenced_message: { id, channel_id, guild_id, type, timestamp, author } });
   }
 
   async #system(message: ApiMessage, at: number, parent: string | undefined): Promise<Happening[]> {

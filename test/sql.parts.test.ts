@@ -20,9 +20,9 @@ it("adds a missing column once when two processes open the same file at once", {
     await BotPages.open({ id: "bot", dir, sql, secretsDir: join(dir, "secrets"), name: () => "Coworker", wakes: recordWakes([]), print: () => {} });
     await sql.close();
     const db = new DatabaseSync(file);
-    db.exec("ALTER TABLE bot_page_links DROP COLUMN folder; ALTER TABLE bot_secret_links DROP COLUMN claim");
-    const columns = () => ["bot_page_links", "bot_secret_links"].flatMap((table) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name));
-    expect(columns()).not.toContain("folder");
+    db.exec("ALTER TABLE bot_login_links DROP COLUMN local; ALTER TABLE bot_login_links DROP COLUMN lan");
+    const columns = () => db.prepare("PRAGMA table_info(bot_login_links)").all().map((column) => column.name);
+    expect(columns()).not.toContain("local");
     db.exec("BEGIN IMMEDIATE");
     const outputs = [0, 1].map(() => {
       const child = spawn(process.execPath, [SCRIPT, dir], { stdio: ["ignore", "pipe", "inherit"] });
@@ -35,7 +35,7 @@ it("adds a missing column once when two processes open the same file at once", {
     db.exec("COMMIT");
     await Promise.all(outputs.map((output) => output.ended));
     expect(outputs.map((output) => output.text)).toEqual(["opened\ndone\n", "opened\ndone\n"]);
-    expect(columns().filter((name) => name === "folder" || name === "claim")).toEqual(["folder", "claim"]);
+    expect(columns().filter((name) => name === "local" || name === "lan")).toEqual(["local", "lan"]);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

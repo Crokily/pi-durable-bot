@@ -174,7 +174,6 @@ describe("the page kit", () => {
 
   it("reads the page's version once, when it loads, and never again later", async () => {
     const info = (results: (string | number | "throw")[]) => {
-      const sleeps: number[] = [];
       let reads = 0;
       const io = {
         fetch: async (url: string) => {
@@ -185,11 +184,8 @@ describe("the page kit", () => {
           if (typeof result === "number") return { ok: false, status: result, json: async () => ({}) };
           return { ok: true, status: 200, json: async () => ({ page: "plan", version: result }) };
         },
-        sleep: async (ms: number) => {
-          sleeps.push(ms);
-        },
       };
-      return { io, sleeps, reads: () => reads };
+      return { io, reads: () => reads };
     };
     const ok = info(["v7"]);
     expect(await kit.readVersion("/p/tok/", ok.io)).toBe("v7");
@@ -197,7 +193,6 @@ describe("the page kit", () => {
     const flaky = info(["throw", "v8"]);
     await expect(kit.readVersion("/p/tok/", flaky.io)).rejects.toEqual({ status: 0 });
     expect(flaky.reads()).toBe(1);
-    expect(flaky.sleeps).toEqual([]);
 
     const busy = info([503, "v8"]);
     await expect(kit.readVersion("/p/tok/", busy.io)).rejects.toEqual({ status: 503 });

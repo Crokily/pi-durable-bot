@@ -593,6 +593,7 @@ export class Agent {
     const environments = new ToolEnvironments();
     const availability = options.availability ?? new Availability();
     if (!options.availability) availability.start();
+    const watched = options.availability ? models : availability.wrap(models);
     const notes = new WeakMap<AbortSignal, { text: string; at: number; dropped: () => void }>();
     const drop = (signal: AbortSignal, note: { dropped: () => void }) => {
       if (notes.get(signal) !== note) return;
@@ -764,7 +765,7 @@ export class Agent {
     harness = await Harness.open(
       storage,
       {
-        models: environments.wrap(retentions.wrap(warming ? warming.wrap(availability.wrap(models)) : availability.wrap(models))),
+        models: environments.wrap(retentions.wrap(warming ? warming.wrap(watched) : watched)),
         identity: POTS_IDENTITY,
         registry,
         settings: {
@@ -1115,7 +1116,7 @@ export class Agent {
       for (const each of records) {
         for (const reporter of stopOf(state, each).live) {
           const submission = await tx.submissionByRequest(each.conversationId, `child:${reporter}`);
-          if (submission?.type === "input" && submission.status === "done") keepAnswer(each, submission.answer, Date.now());
+          if (submission?.type === "input" && submission.status === "done") keepAnswer(each, submission.answer);
         }
       }
       const stops = records.map((each) => {

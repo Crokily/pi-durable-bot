@@ -781,7 +781,6 @@ export class Bot implements WakeTarget {
     } catch (error) {
       bot.#working.close();
       bot.#idleCache.close();
-      await timers.stop();
       await gateway.stop();
       throw error;
     }

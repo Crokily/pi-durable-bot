@@ -595,7 +595,6 @@ describe("the desktop page", () => {
       resizable: true,
       size: { width: 1280, height: 800 },
       mine: false,
-      madeFor: null,
     };
     const html = renderDesktopPage(view, "Ada <x>", { lang: "en", quickTunnel: true, remote: "linux" });
     expect(html).not.toContain("<script>alert");

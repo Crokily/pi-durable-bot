@@ -218,7 +218,7 @@ interface ProviderEntry {
 
 export async function addLocalModel(
   models: Models,
-  server: { provider: string; baseUrl: string; apiKey: string; modelId: string; contextWindow?: number; replace?: boolean },
+  server: { provider: string; baseUrl: string; apiKey: string; modelId: string; contextWindow?: number },
 ): Promise<{ provider: string; model: Model<Api> | undefined }> {
   const problem = localProblem(server);
   if (problem) throw new Error(problem);
@@ -230,9 +230,7 @@ export async function addLocalModel(
   const sameAddress = (entry: ProviderEntry | undefined) => entry?.baseUrl?.replace(/\/$/, "") === server.baseUrl.replace(/\/$/, "");
   const same = (entry: ProviderEntry | undefined) => sameAddress(entry) && (key === undefined || entry?.apiKey === key);
   let provider = server.provider;
-  if (!server.replace) {
-    for (let n = 2; providers[provider] && !same(providers[provider]); n++) provider = `${server.provider}-${n}`;
-  }
+  for (let n = 2; providers[provider] && !same(providers[provider]); n++) provider = `${server.provider}-${n}`;
   const before = providers[provider] ?? {};
   const listed = (before.models ?? []).find((model) => model.id === server.modelId);
   const kept = (before.models ?? []).filter((model) => model.id !== server.modelId);
@@ -242,7 +240,7 @@ export async function addLocalModel(
     compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
     ...before,
     baseUrl: server.baseUrl,
-    apiKey: key ?? (server.replace || before.apiKey === undefined ? "none" : before.apiKey),
+    apiKey: key ?? (before.apiKey === undefined ? "none" : before.apiKey),
     models: [...kept, model],
   };
   writePrivateFile(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);

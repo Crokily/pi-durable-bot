@@ -125,14 +125,15 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       }
       message.free ??= t;
       const pause = t - spoke(room);
-      if (hurries && pause < breath) return;
-      if (!hurries && (pause < gap || (held && room.writes))) {
+      if (hurries ? pause < breath : pause < gap || (held && room.writes)) {
         if (t - message.free <= patience || message.told) return;
         message.told = true;
-        return emit({ e: "waits", id: message.id, seconds: Math.round((t - message.free) / 1000), ...(held ? { said: speech.heard } : {}) });
+        return emit({ e: "waits", id: message.id, seconds: Math.round((t - message.free) / 1000), ...(held ? { said: speech.heard } : {}), ...(hurries ? { atOnce: true } : {}) });
       }
-      // A voice without words can be its own, out of someone's loudspeaker, and would stop it again and again.
-      if (held && gaveAt < speech.since) message.onlyWords = true;
+      // A voice without words can be its own, out of someone's loudspeaker, and would stop it again and again. What the
+      // bot asked to say at once stops for a voice all the same: when that was its own, it goes on later by itself.
+      if (hurries) message.onlyWords = false;
+      else if (held && gaveAt < speech.since) message.onlyWords = true;
       const { at = 0, from = 0 } = speech;
       says(t, at, from);
     },
@@ -159,8 +160,11 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       if (message) message.broken = why;
     },
     // These begin in the next gap between words, without waiting for a pause or for Pots: the bot asked for it. Who
-    // speaks into them holds them as anything else.
-    hurry: (ids) => ids.forEach((id) => atOnce.add(id)),
+    // speaks into them holds them as anything else. When no gap comes for long, the bot is told again.
+    hurry: (ids) => {
+      for (const id of ids) atOnce.add(id);
+      for (const message of messages) if (ids.includes(message.id)) message.free = message.told = undefined;
+    },
     // Words of someone went out to Pots.
     gave: (words, t) => {
       open.set(words, t);

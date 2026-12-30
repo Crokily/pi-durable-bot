@@ -185,6 +185,17 @@ describe("what the bot says gives way to people", () => {
     expect(times(out, "play")).toEqual([4_300, 6_300, 8_500, 10_500]);
   });
 
+  test("what the bot asks to say at once waits while nobody leaves a gap between words, and the bot is told", () => {
+    const out = run([[0, 20_000, "voice"], [1_000, (speech) => speech.hurry(["plan"])]], 25_000);
+    expect(out.filter(({ e }) => e === "waits")).toMatchObject([{ at: 9_050, seconds: 8, atOnce: true }]);
+    expect(times(out, "saying")).toEqual([20_300]);
+  });
+
+  test("what the bot goes on with at once after a stop that had no words stops again for a voice", () => {
+    const out = run([[3_000, 3_800, "voice"], [4_000, (speech) => speech.hurry(["plan"])], [6_000, 8_200, "voice"]], 20_000);
+    expect(times(out, "hush")).toEqual([3_500, 6_500]);
+  });
+
   test("what it held for a wake goes on at once when the bot asks, and stops again when someone speaks into it", () => {
     const held: Step[] = [[3_000, 4_000, "voice"], [3_600, gave("colin")], [4_600, told], [5_500, (speech) => speech.decided([["colin", 3_600]], true)], [5_500, 60_000, "works"]];
     const out = run([...held, [10_000, (speech) => speech.hurry(["plan"])], [11_000, 12_000, "voice"]], 30_000);

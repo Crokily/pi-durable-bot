@@ -88,6 +88,12 @@ function tone(): Buffer {
   return wav;
 }
 
+test("what still waits after speak is told as such, with what was heard of it", async () => {
+  const channel = createChannel({ id: "meet", type: "meeting" }, { botDir: dir, botName: "Nova", log: () => {} });
+  const [told] = await channel.translate({ e: "waits", at: 1, place: { address: "meet:#x" }, seconds: 8, text: "The total is wrong.", said: "The to", atOnce: true });
+  expect(told!.text).toBe('You asked with speak to say this, and it still waits, because nobody has left a gap of 0.3 s between their words in the last 8 s: "The total is wrong." Heard of it so far: "The to" It begins at the first such gap. stop drops it.');
+});
+
 test("a meeting refuses wakeFrom", async () => {
   await expect(loadChannel({ id: "meet", type: "meeting", wakeFrom: ["meet:@1"] }, { botDir: dir, botName: "Nova", log: () => {} })).rejects.toThrow(/a meeting takes no "wakeFrom"/);
 });

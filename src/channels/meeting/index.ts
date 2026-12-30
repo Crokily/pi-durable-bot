@@ -78,6 +78,7 @@ interface PageLine {
   readonly why?: string;
   readonly minutes?: number;
   readonly seconds?: number;
+  readonly atOnce?: boolean;
   readonly mine?: boolean;
   readonly ears?: Ears;
 }
@@ -1171,9 +1172,11 @@ function happenings(raw: Raw): Happening[] {
     case "waits":
       return [
         told(
-          raw.said === undefined
-            ? `This still waits to be said, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" It is said at the next pause. speak says it without one, and who speaks into it still pauses it; stop drops it.`
-            : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause after you are done. speak goes on without one, and who speaks into it still pauses it; stop ends it.`,
+          raw.atOnce
+            ? `You asked with speak to say this, and it still waits, because nobody has left a gap of 0.3 s between their words in the last ${raw.seconds} s: "${raw.text}"${raw.said === undefined ? "" : ` Heard of it so far: "${raw.said}"`} It begins at the first such gap. stop drops it.`
+            : raw.said === undefined
+              ? `This still waits to be said, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" It is said at the next pause. speak says it at the next gap of 0.3 s between words, and who speaks into it still pauses it; stop drops it.`
+              : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause after you are done. speak goes on at the next gap of 0.3 s between words, and who speaks into it still pauses it; stop ends it.`,
         ),
       ];
     case "drew":

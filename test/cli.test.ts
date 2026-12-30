@@ -392,6 +392,8 @@ createServer((req, res) => {
     expect(readFileSync(notes, "utf8")).toHaveLength(12002);
     writeFileSync(notes, `${"y".repeat(12000)}\n`);
     expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 12000 });
+    writeFileSync(notes, `- 🗓 ${"z".repeat(11_992)}\r\n- a\r\n`);
+    expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 12000 });
     rmSync(notes);
   });
 

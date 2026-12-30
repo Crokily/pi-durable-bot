@@ -31,7 +31,7 @@ describe("the conversation storage the prompt names", { timeout: 90_000 }, () =>
     gateway.say("general", "alice", `@${ME} ask a child`);
     await waitFor(() => gateway.query("SELECT id FROM pi_conversations WHERE owner_conversation_id = 1").length === 1, { what: "the child" });
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
-    expect((await gateway.run(["turn-page", "--note", "a new page"])).status).toBe(0);
+    expect((await gateway.run(["turn-page"])).status).toBe(0);
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 3, { what: "the reply on the new page" });
 

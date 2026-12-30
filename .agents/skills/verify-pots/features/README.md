@@ -26,7 +26,7 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 ## Proof and skip reporting
 
 - Capture the person's action and the result they see, with platform records (`verify.ts platform <id> --save <name>`), `verify.ts slack <id> history --save <name>`, screenshots and the `journal.jsonl` of each journey, `screen <id> shot <name>`.
-- Capture the side effect too, with rows of `bot.sqlite` (`verify.ts db <id> "<SELECT>" --save <name>`), model requests in `<evidence>/model.jsonl` (kind `agent`, `judge`, `child`, `ping` or `memory`, the model ID, each image's type and bytes, the last user message, the reply), `<evidence>/gateway.log` lines (`wake`, `judge`, `timer fired`, `routine started`, `channel connected`), `verify.ts pots <id> trace` and `status`. `gw_events` also has a row of kind `connection` each time a channel connects or disconnects, the test channel too: name the kinds you count.
+- Capture the side effect too, with rows of `bot.sqlite` (`verify.ts db <id> "<SELECT>" --save <name>`), model requests in `<evidence>/model.jsonl` (kind `agent`, `judge`, `child` or `ping`, the model ID, each image's type and bytes, the last user message, the reply), `<evidence>/gateway.log` lines (`wake`, `judge`, `timer fired`, `routine started`, `channel connected`), `verify.ts pots <id> trace` and `status`. `gw_events` also has a row of kind `connection` each time a channel connects or disconnects, the test channel too: name the kinds you count.
 - Wait on a state with `verify.ts wait <id> --sql "<SELECT>"` or `--log "<message>"`, never a fixed sleep.
 - Mock only the model provider (the fake model). No test-only endpoints or internal setters.
 - Never print a secret value. Check a secrets file with `grep -c '^KEY='`.
@@ -62,7 +62,7 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [model-outage.md](model-outage.md) | fake model failures, lines on test channel, terminal, Slack | real provider limits and headers |
 | [pages.md](pages.md) | five pages in headless browsers, loopback or Quick Tunnel; desktop on a run-owned Xvnc | real phone, subscription sign-in, shared desktop, macOS and Windows VNC |
 | [meetings.md](meetings.md) | a page that stands in for Meet, with a model script; a real Google Meet call with a real model: in, hear, see, speak, present, stop, restart, retention | a Google Workspace's own rules; the voices of macOS and Windows |
-| [memory.md](memory.md) | memory files, index, tidy, extraction, turn page with model scripts | a real model's choice of what to keep |
+| [memory.md](memory.md) | memory files, index, tidy, turn page with model scripts | a real model's choice of what to keep |
 | [wake-judge.md](wake-judge.md) | `judge: main` and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
 | [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, the release notice, `pots admin` refusing on Linux | `pots service` here, the bot's own update, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |
 | [mcp.md](mcp.md) | `pots mcp add`, `list`, `remove` on the run's pi folder; a model script's `codemode` call | `pots mcp login` with a real OAuth server, a real model choosing a tool |

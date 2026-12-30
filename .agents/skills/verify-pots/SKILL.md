@@ -55,7 +55,7 @@ What to drive for each feature, and on which surfaces it can be verified: [featu
 
 A proof shows the action and the state it led to, as a person and the platform see it: the platform's history (test platform file, Slack history), screenshots, and the side effects in `bot.sqlite` (`gw_messages`, `gw_outbox`, `bot_wakes`, `bot_timers`, `bot_routine_runs`). `.verify/<id>/` gets:
 
-- `run.json` (checkout, commit, flags without `--env` values), `gateway.log` (every line the gateway printed), `model.jsonl` (each request's kind, `agent`, `judge`, `child`, `ping` or `memory`, its model ID, the type and bytes of each image, its last message and the scripted answer; memory passes and tidies go to a `--script` too), `model.log`
+- `run.json` (checkout, commit, flags without `--env` values), `gateway.log` (every line the gateway printed), `model.jsonl` (each request's kind, `agent`, `judge`, `child` or `ping`, its model ID, the type and bytes of each image, its last message and the scripted answer; memory passes and tidies go to a `--script` too), `model.log`
 - what you save: `db ... --save`, `platform ... --save`, `slack ... history --save`, `screen ... shot`, `browser/<engine>-<width>/` (screenshots, `video.webm`, `journal.jsonl`, where page link tokens show as `[link]`), `browser/summary-<width>.json`
 - at `down`: `bot.sqlite` (a copy) and `platform.jsonl`, and for each other bot `bot-<bot>.sqlite` and `platform-<bot>.jsonl`
 

@@ -34,6 +34,7 @@ export type ChildRecord = {
   place?: string;
   at?: string;
   routine?: string;
+  tidy?: true;
   parent?: string;
   model?: string;
   thinking: ModelThinkingLevel;
@@ -73,6 +74,7 @@ export interface ChildInfo {
   place?: string;
   at?: string;
   routine?: string;
+  tidy?: true;
   parent?: string;
   model?: string;
   thinking: ModelThinkingLevel;
@@ -174,6 +176,7 @@ export function childInfo(record: Readonly<ChildRecord>): ChildInfo {
     ...(record.place === undefined ? {} : { place: record.place }),
     ...(record.at === undefined ? {} : { at: record.at }),
     ...(record.routine === undefined ? {} : { routine: record.routine }),
+    ...(record.tidy ? { tidy: record.tidy } : {}),
     ...(record.parent === undefined ? {} : { parent: record.parent }),
     ...(record.model === undefined ? {} : { model: record.model }),
     thinking: record.thinking,
@@ -288,6 +291,7 @@ interface ChildStart {
   place?: string;
   at?: string;
   routine?: string;
+  tidy?: true;
   chosen?: string;
   model: ModelRef | { refused: string };
   thinking: ModelThinkingLevel;
@@ -372,6 +376,21 @@ async function childResult(tx: Tx, record: Readonly<ChildRecord>): Promise<strin
   const answer = record.reported.at(-1);
   if (answer === undefined) return undefined;
   return textOf((await tx.entry(AssistantEntry, answer))?.model?.[0] as AssistantMessage | undefined).trim() || "(empty)";
+}
+
+export interface Tidied {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  text: string;
+}
+
+export async function lastTidied(tx: Tx): Promise<Tidied | undefined> {
+  const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
+  const record = Object.values(state.children).findLast((child) => child.tidy && child.reported.length > 0 && child.endedAt !== undefined);
+  if (!record) return undefined;
+  const answer = await tx.entry(AssistantEntry, record.reported[0]!);
+  return { id: record.id, startedAt: record.startedAt, endedAt: record.endedAt!, text: textOf(answer?.model?.[0] as AssistantMessage | undefined).trim() || "(empty)" };
 }
 
 export function childrenExtension(host: ChildrenHost): ChildrenTools {
@@ -463,7 +482,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
           const state = await read();
           const before = state?.children[reporter.input.child];
           const started = before?.parent === undefined ? undefined : state?.children[before.parent];
-          const to = before && before.stoppedAt === undefined ? await runtime.memo("failure-to", started && isWorking(started) ? started.id : "main", context) : undefined;
+          const to = before && before.stoppedAt === undefined && !before.tidy ? await runtime.memo("failure-to", started && isWorking(started) ? started.id : "main", context) : undefined;
           if (to === "main") {
             host.beforeFailed?.(String(reporter.id));
             const submission = await host.failed({ reporter: String(reporter.id), child: childInfo(before!), reason: end.text }, context);
@@ -539,7 +558,8 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
 
   const start = async (tx: Tx, input: ChildStart, now: number): Promise<ChildStarted> => {
     const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
-    const earlier = input.routine === undefined ? undefined : Object.values(state.children).find((child) => child.routine === input.routine && isWorking(child));
+    const single = input.routine !== undefined || input.tidy;
+    const earlier = single && Object.values(state.children).find((child) => child.routine === input.routine && child.tidy === input.tidy && isWorking(child));
     if (earlier) return { working: earlier.id };
     if (input.parent !== undefined && state.children[input.parent]?.stoppedAt !== undefined) return { stopped: input.parent };
     const { model } = input;
@@ -562,6 +582,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       ...(input.place ? { place: input.place } : {}),
       ...(input.place && input.at ? { at: input.at } : {}),
       ...(input.routine === undefined ? {} : { routine: input.routine }),
+      ...(input.tidy ? { tidy: input.tidy } : {}),
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       ...(input.chosen === undefined ? {} : { model: input.chosen }),
       thinking: input.thinking,

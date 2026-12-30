@@ -412,7 +412,21 @@ createServer((req, res) => {
         ? /^Prompt cache: no model requests in this context yet\.$/
         : /^Prompt cache in this context: \d+ requests?, \d+k input tokens, 80% read from the cache, \$0\.0000\. 0 requests read less than half from the cache: \$0\.0000\.$/,
     );
-    expect(JSON.parse(await pots("turn-page", "--note", "a fresh start"))).toEqual({ notesChars: 0 });
+    expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 0 });
+  });
+
+  it("turns the page only when the list is short enough, and says why it did not", async () => {
+    const notes = join(gateway.botDir, "notes.md");
+    writeFileSync(notes, `${"x".repeat(12001)}\n`);
+    expect(await fails("turn-page")).toBe(
+      `ERROR\n  the page has not turned: ${notes} has 12001 characters, and a page turns with at most 12000. One line for each open thing, its name and where it was talked about; take out what is done, and what a line says of how a thing stands.`,
+    );
+    expect(readFileSync(notes, "utf8")).toHaveLength(12002);
+    writeFileSync(notes, `${"y".repeat(12000)}\n`);
+    expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 12000 });
+    writeFileSync(notes, `- 🗓 ${"z".repeat(11_992)}\r\n- a\r\n`);
+    expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 12000 });
+    rmSync(notes);
   });
 
   it("talks to the bot in its terminal channel", async () => {
@@ -451,7 +465,7 @@ createServer((req, res) => {
     expect(await fails("send", "test:#general", "hi", "--bot", "nope")).toBe(`ERROR\n  there is no bot "nope" in ${join(gateway.home, "bots")}`);
     expect(await fails("send", "nope:#x", "hi")).toBe('ERROR\n  no channel for address "nope:#x". Copy addresses from a wake message or the log.');
     expect(await fails("send", "test:#general", "  ")).toBe("ERROR\n  text is empty");
-    expect(await fails("turn-page")).toBe("ERROR\n  Missing required flag: --note");
+    expect(await fails("react")).toBe("ERROR\n  Missing required argument: message");
   });
 
   it("says what went wrong also when its code did not expect it, not ending without a word", async () => {

@@ -172,11 +172,11 @@ More in [docs/schedule.md](docs/schedule.md): the `pots routine` command, runs t
 
 ### 📓 Its own memory
 
-Each bot has one long conversation, across every channel. Its **memory** is plain markdown files, one per memory, and an index, `MEMORY.md`, that the bot sees at the start of every page and that points to them. Each bot has its own memory, in `memory/` in its folder, and the bots of one computer share one more, in `~/.pots/memory/`, for facts about you. "Remember this" and "forget that" work by talking to it; to forget is to delete the file.
+Each bot has one long conversation, across every channel, and its **memory is the message log**: the messages in its places, and everything it said, did and saw, in one file on your disk. Before it goes on with something older, or says what someone wanted, it reads there what was said. Beside the log it keeps plain markdown files as an index: how things are done here, where things are and who people are, in `memory/` in its folder. The bots of one computer share one more such folder, `~/.pots/memory/`. "Remember this" and "forget that" work by talking to it; to forget is to take it out of the files, and the message stays in the log, as it stays in your chat app.
 
-When the context gets full, the bot decides when to **turn the page**: it writes notes for itself, starts a fresh context, and the notes and the memory come with it. The full message log stays on disk, so nothing is lost. Its `AGENTS.md`, its responsibilities and its notes are plain files it edits itself.
+When the context gets full, the bot decides when to **turn the page**: it starts a fresh context with the list of what is still open, one line for each thing and where it was talked about, and reads in the log what it takes up. The full message log stays on disk, so nothing is lost. Its `AGENTS.md`, its responsibilities and that list are plain files it edits itself.
 
-More in [docs/memory.md](docs/memory.md): what a memory file holds, the tidy, and the extraction pass.
+More in [docs/memory.md](docs/memory.md): what each file holds, turning the page, and the daily tidy.
 
 ### 🛟 Durable by design
 

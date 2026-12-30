@@ -68,18 +68,16 @@ jobs:
         run: |
           nine='[("test", "install", "install-script") as $job | ("ubuntu-latest", "macos-latest", "windows-latest") as $os
             | "\($job) (\($os))"]'
-          passed() {
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$1&status=success&per_page=100" \
-              --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id' |
-              while read -r id; do
-                missing=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
-                  --jq "$nine - [.jobs[] | select(.conclusion == \"success\") | .name] | length")
-                if [ "$missing" = 0 ]; then echo "$id"; break; fi
-              done
-          }
+          retry="GitHub's API did not answer. Run this job again."
+          run=
           for base in $(git rev-list --first-parent --max-count=50 HEAD); do
-            run=$(passed "$base")
-            [ -z "$run" ] || break
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$base&status=success&per_page=100" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id') || { echo "$retry"; exit 1; }
+            for id in $ids; do
+              missing=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+                --jq "$nine - [.jobs[] | select(.conclusion == \"success\") | .name] | length") || { echo "$retry"; exit 1; }
+              if [ "$missing" = 0 ]; then run=$id; break 2; fi
+            done
           done
           if [ -z "$run" ]; then
             echo "No commit of the 50 up to $RELEASE_TAG has a run of ci.yml that passed every test and real install."

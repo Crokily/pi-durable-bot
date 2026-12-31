@@ -60,15 +60,24 @@ const KEEP = `setsid ${stay("kept.pid")} > /dev/null 2>&1 & echo kept one`;
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
   if (isChild(request)) {
+    const brief = request.messages[0]!.content;
     const ran = request.messages.filter((message) => message.role === "tool").length;
+    if (brief.includes("start a grandchild")) {
+      if (ran > 0) return { text: "started it" };
+      return { call: { name: "task", arguments: { action: "start", title: "grandchild", brief: brief.includes("ends on go") ? "keep one running, then end on go" : "keep one running, then wait" } } };
+    }
     if (ran === 0) return { call: { name: "bash", arguments: { command: KEEP } } };
-    if (ran === 1 && request.messages[0]!.content.includes("then wait")) return { call: { name: "bash", arguments: { command: stay("waited.pid") } } };
+    if (ran === 1 && brief.includes("then wait")) return { call: { name: "bash", arguments: { command: stay("waited.pid") } } };
+    if (ran === 1 && brief.includes("end on go")) return { call: { name: "bash", arguments: { command: "while [ ! -e go ]; do sleep 0.1; done" } } };
     return { text: "kept one" };
   }
   if (last?.role !== "user") return { text: "done" };
   if (last.content.includes("start a keeper")) return { call: { name: "task", arguments: { action: "start", title: "keeper", brief: "keep one running" } } };
   if (last.content.includes("start a waiter")) return { call: { name: "task", arguments: { action: "start", title: "waiter", brief: "keep one running, then wait" } } };
   if (last.content.includes("stop the waiter")) return { call: { name: "task", arguments: { action: "stop", child: "c1" } } };
+  if (last.content.includes("grandchild that waits")) return { call: { name: "task", arguments: { action: "start", title: "starter", brief: "start a grandchild that waits" } } };
+  if (last.content.includes("grandchild that ends")) return { call: { name: "task", arguments: { action: "start", title: "starter", brief: "start a grandchild that ends on go" } } };
+  if (last.content.includes("stop the grandchild")) return { call: { name: "task", arguments: { action: "stop", child: "c2" } } };
   if (last.content.includes("keep yours")) return { call: { name: "bash", arguments: { command: `setsid ${stay("main.pid")} > /dev/null 2>&1 & echo kept mine` } } };
   if (last.content.includes("leave one running")) return { call: { name: "bash", arguments: { command: LEAVE } } };
   if (last.content.includes("wait long")) return { call: { name: "bash", arguments: { command: WAIT } } };
@@ -93,9 +102,9 @@ const pids = (file: string) =>
 const pid = (file: string) => pids(file)[0]!;
 const mainRequests = () => agentRequests(model).filter((request) => !isChild(request));
 const toldMain = () => [...new Set(mainRequests().flatMap((request) => request.messages.filter((message) => message.role === "user" && message.content.startsWith("[your child ")).map((message) => message.content)))];
-const keptNote = (how: string) =>
+const keptNote = (child: string, how: string) =>
   new RegExp(
-    `^\\[your child c1 "(keeper|waiter)" ${how}\\]\\nCommands it ran left these running, each in its systemd scope:\\n- pots-${key()}-coworker-\\d+-[0-9a-z]+\\.scope: started .+, 1 process; the oldest: .*node.* -e .*kept\\.pid.*\\nThey run until they end or you stop them \\(systemctl --user stop <scope>\\)\\.$`,
+    `^\\[your child ${child} ${how}\\]\\nCommands it ran left these running, each in its systemd scope:\\n- pots-${key()}-coworker-\\d+-[0-9a-z]+\\.scope: started .+, 1 process; the oldest: .*node.* -e .*kept\\.pid.*\\nThey run until they end or you stop them \\(systemctl --user stop <scope>\\)\\.$`,
   );
 const oomScoreFile = () => `/proc/${readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim()}/oom_score_adj`;
 const key = () => gateway.slice.slice("app-pots-".length, -".slice".length);
@@ -274,7 +283,7 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     gateway.say("dm-alice", "alice", "stop the waiter");
     await waitFor(() => toldMain().length > 0, { what: "the note to the main agent" });
     expect(toldMain()).toHaveLength(1);
-    expect(toldMain()[0]).toMatch(keptNote("was stopped"));
+    expect(toldMain()[0]).toMatch(keptNote('c1 "waiter"', "was stopped"));
     expect(alive(pid("kept.pid"))).toBe(true);
     expect(alive(pid("waited.pid"))).toBe(false);
     expect(alive(pid("main.pid"))).toBe(true);
@@ -293,7 +302,34 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     gateway.say("dm-alice", "alice", "hello again");
     await waitFor(() => mainRequests().length > before, { what: "the next wake" });
     expect(toldMain()).toHaveLength(1);
-    expect(toldMain()[0]).toMatch(keptNote("ended"));
+    expect(toldMain()[0]).toMatch(keptNote('c1 "keeper"', "ended"));
+  });
+
+  it("a stop of a child whose starter no longer works tells the main agent what the child's commands left running", async () => {
+    await setUp();
+    gateway.say("dm-alice", "alice", "grandchild that waits");
+    await waitFor(async () => pids("kept.pid").length === 1 && pids("waited.pid").length === 1 && /^c1 "starter": ended/m.test(await gateway.command("children")), {
+      what: "the grandchild's commands, and its starter's end",
+    });
+    gateway.say("dm-alice", "alice", "stop the grandchild");
+    await waitFor(() => toldMain().length > 0, { what: "the note to the main agent" });
+    expect(toldMain()).toHaveLength(1);
+    expect(toldMain()[0]).toMatch(keptNote('c2 "grandchild"', "was stopped; your child c1 started it and no longer works"));
+    expect(alive(pid("kept.pid"))).toBe(true);
+    expect(alive(pid("waited.pid"))).toBe(false);
+  });
+
+  it("a child's end after its starter's end tells the main agent what the child's commands left running", async () => {
+    await setUp();
+    gateway.say("dm-alice", "alice", "grandchild that ends");
+    await waitFor(async () => pids("kept.pid").length === 1 && /^c1 "starter": ended/m.test(await gateway.command("children")), { what: "the grandchild's command, and its starter's end" });
+    writeFileSync(join(gateway.botDir, "workspace", "go"), "");
+    await waitFor(async () => /^c2 "grandchild": ended/m.test(await gateway.command("children")), { what: "the grandchild to end" });
+    const before = mainRequests().length;
+    gateway.say("dm-alice", "alice", "hello again");
+    await waitFor(() => mainRequests().length > before, { what: "the next wake" });
+    expect(toldMain()).toHaveLength(1);
+    expect(toldMain()[0]).toMatch(keptNote('c2 "grandchild"', "ended; your child c1 started it and no longer works"));
   });
 
   it("as a systemd service: a restart keeps what commands left running, a stop on purpose ends it", async () => {

@@ -1118,12 +1118,18 @@ export class Agent {
   }
 
   async #leftBy(child: string): Promise<string | undefined> {
-    const left = await this.#options.scopes?.leftBy(child).catch((error: unknown) => {
+    const scopes = this.#options.scopes;
+    if (!scopes) return undefined;
+    let text: string;
+    try {
+      const left = await scopes.leftBy(child);
+      if (left.length === 0) return undefined;
+      text = scopeList(left, "Its commands left these running, each in its systemd scope:");
+    } catch (error) {
       this.#options.log("could not check what a child left running", { child, error: String(error) });
-    });
-    if (!left?.length) return undefined;
-    const list = scopeList(left, "Its commands left these running, each in its systemd scope:");
-    return this.#options.secrets?.mask(list) ?? list;
+      text = `Pots could not check what its commands left running: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`;
+    }
+    return this.#options.secrets?.mask(text) ?? text;
   }
 
   async #finishStop(stop: Stop): Promise<void> {

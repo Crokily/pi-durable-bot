@@ -459,6 +459,24 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
     expect(line("main", scope("left.pid"))).toContain(`: 2 processes; the oldest: ${process.execPath} -e require('fs').appendFileSync('left.pid'`);
   });
 
+  it("says that Pots could not check, when the query of what a child left fails", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "pots-bin-"));
+    onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+    const real = execFileSync("bash", ["-c", "command -v systemctl"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "systemctl"), `#!/bin/bash\nfor a; do [ "$a" = "*.scope" ] && { echo "Failed to connect to bus" >&2; exit 1; }; done\nexec ${real} "$@"\n`);
+    chmodSync(join(bin, "systemctl"), 0o755);
+    model = await startFakeModel((request) => {
+      if (isChild(request)) return steps(request) === 0 ? bash(LEAVE) : { text: "worker done" };
+      return request.messages.at(-1)?.content.includes("start job") ? start("worker") : { text: "done" };
+    });
+    gateway = new TestGateway({ model, env: { PATH: `${bin}:${process.env.PATH}` } });
+    await gateway.start();
+    say("start job");
+    await ended("c1");
+    await nextWake();
+    expect(notes("main")).toEqual([expect.stringMatching(/^\[your child c1 "worker" ended\]\nPots could not check what its commands left running: .+/)]);
+  });
+
   it("lists no job of another Pots home that differs only by HOME, though it has the same bot and child", async () => {
     const user = mkdtempSync(join(tmpdir(), "pots-user-"));
     const job = () => [LEAVE, `mkdir -p other; HOME="$PWD/other" systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- ${stay("other.pid")} >/dev/null 2>&1 &`].join("\n");

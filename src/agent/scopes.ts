@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { formatTime } from "../core/time.ts";
 
 const execFileAsync = promisify(execFile);
 const SYSTEMCTL_TIMEOUT_MS = 5_000;
@@ -22,16 +23,29 @@ export interface ScopeSupport {
 
 interface Scope {
   readonly unit: string;
+  readonly cgroup: string;
+  readonly description: string;
+}
+
+interface CommandScope extends Scope {
   readonly pid: number;
   readonly started: number;
-  readonly cgroup: string;
 }
 
 export interface LeftScope {
   readonly unit: string;
-  readonly started: number;
+  readonly started?: number;
   readonly processes: number;
   readonly first?: string;
+}
+
+export function scopeList(scopes: readonly LeftScope[], heading: string): string {
+  const lines = scopes.map((scope) => {
+    const processes = `${scope.processes} ${scope.processes === 1 ? "process" : "processes"}`;
+    const started = scope.started === undefined ? "" : `started ${formatTime(scope.started)}, `;
+    return `- ${scope.unit}: ${started}${processes}${scope.first ? `; the oldest: ${scope.first}` : ""}`;
+  });
+  return [heading, ...lines, "They run until they end or you stop them (systemctl --user stop <scope>)."].join("\n");
 }
 
 let detected: Promise<ScopeSupport | undefined> | undefined;
@@ -44,12 +58,14 @@ export function foundScopeSupport(): Promise<ScopeSupport | undefined> | undefin
   return detected;
 }
 
+const homeKey = (home: string) => createHash("sha256").update(resolve(home)).digest("hex").slice(0, 8);
+
 async function detect(home: string): Promise<ScopeSupport | undefined> {
   if (process.platform !== "linux") return undefined;
   const systemdRun = onPath("systemd-run");
   const bash = existsSync("/bin/bash") ? "/bin/bash" : onPath("bash");
   if (!systemdRun || !bash) return undefined;
-  const key = createHash("sha256").update(resolve(home)).digest("hex").slice(0, 8);
+  const key = homeKey(home);
   const slice = `app-pots-${key}.slice`;
   try {
     await execFileAsync(systemdRun, [...SCOPE_OPTIONS, `--slice=${slice}`, "--description=Pots: checks that commands can run in scopes", "--", bash, "-c", "true"], {
@@ -95,6 +111,7 @@ const COMMAND = "POTS_SCOPE_COMMAND";
 export class CommandScopes {
   readonly support: ScopeSupport;
   readonly prefix: string;
+  readonly #bot: string;
   readonly #unit: RegExp;
   readonly #script: string;
   #count = 0;
@@ -103,6 +120,7 @@ export class CommandScopes {
 
   constructor(support: ScopeSupport, bot: string) {
     this.support = support;
+    this.#bot = bot;
     this.prefix = `pots-${support.key}-${bot}`;
     this.#unit = new RegExp(`^${this.prefix}-(\\d+)-([0-9a-z]{3,})\\.scope$`);
     const { systemdRun, bash, slice } = support;
@@ -116,7 +134,7 @@ export class CommandScopes {
       "trap 's=1' USR1",
       "trap : TERM",
       `echo "$(($(</proc/self/oom_score_adj) + ${OOM_SCORE_ABOVE_GATEWAY}))" > /proc/self/oom_score_adj`,
-      `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} ${SCOPE_OPTIONS.join(" ")} --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description=${quote(`Command of Pots bot ${bot}`)} -- ${quote(bash)} -c ${quote(inner)} pots)`,
+      `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} ${SCOPE_OPTIONS.join(" ")} --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description="Command of Pots bot ${bot}\${POTS_CHILD:+, child $POTS_CHILD}" -- ${quote(bash)} -c ${quote(inner)} pots)`,
       "c=$?",
       `[ "$s" = 1 ] && exit "$c"`,
       `exec ${quote(bash)} -c "$1" 2>&3 3>&-`,
@@ -151,42 +169,61 @@ export class CommandScopes {
   }
 
   async unit(token: string): Promise<string | undefined> {
-    const out = await systemctl(["show", "--property=Id,ActiveState", "--", `${this.prefix}-*-${token}.scope`]);
-    for (const block of out.split(/\n\s*\n/)) {
-      const fields = Object.fromEntries(block.split("\n").flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])));
-      if (fields.ActiveState === "active" && this.#unit.test(fields.Id ?? "")) return fields.Id;
-    }
-    return undefined;
+    const units = await activeScopes(`${this.prefix}-*-${token}.scope`);
+    return units.find(({ unit }) => this.#unit.test(unit))?.unit;
   }
 
-  async #list(): Promise<Scope[] | undefined> {
-    let out: string;
-    try {
-      out = await systemctl(["show", "--property=Id,ActiveState,ControlGroup", "--", `${this.prefix}-*.scope`]);
-    } catch {
-      return undefined;
-    }
-    const scopes: Scope[] = [];
-    for (const block of out.split(/\n\s*\n/)) {
-      const fields = Object.fromEntries(block.split("\n").flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])));
-      const match = this.#unit.exec(fields.Id ?? "");
-      if (!match || fields.ActiveState !== "active" || !fields.ControlGroup) continue;
-      scopes.push({ unit: fields.Id!, pid: Number(match[1]), started: parseInt(match[2]!.slice(0, -2), 36), cgroup: fields.ControlGroup });
-    }
-    return scopes;
+  #command(scope: Scope): CommandScope | undefined {
+    const match = this.#unit.exec(scope.unit);
+    if (!match) return undefined;
+    return { ...scope, pid: Number(match[1]), started: parseInt(match[2]!.slice(0, -2), 36) };
+  }
+
+  async leftBy(child: string): Promise<LeftScope[]> {
+    const units = await activeScopes("*.scope");
+    const left = await Promise.all(
+      units.map(async (scope) => {
+        const command = this.#command(scope);
+        if (!command && scope.unit.startsWith("pots-")) return;
+        const pids = await processes(scope);
+        if (pids.length === 0) return;
+        if (command && scope.description === `Command of Pots bot ${this.#bot}, child ${child}`) return describe(scope, pids, command.started);
+        const owned = await Promise.all(pids.map((pid) => belongsTo(pid, this.support.key, this.#bot, child)));
+        const matching = pids.filter((_, index) => owned[index]);
+        if (matching.length) return describe(scope, matching, command?.started);
+      }),
+    );
+    return left.filter((scope) => scope !== undefined);
   }
 
   async recover(): Promise<{ stopped: string[]; left: LeftScope[]; looked: boolean }> {
-    const listed = await this.#list();
-    const scopes = listed ?? [];
+    const listed = await activeScopes(`${this.prefix}-*.scope`).catch(() => undefined);
+    const scopes = (listed ?? []).map((scope) => this.#command(scope)).filter((scope) => scope !== undefined);
     const stopped = scopes.filter((scope) => commandStillInScope(scope));
     if (stopped.length > 0) await systemctl(["stop", "--no-block", "--", ...stopped.map((scope) => scope.unit)]).catch(() => {});
-    const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map((scope) => describe(scope)));
+    const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map(async (scope) => describe(scope, await processes(scope), scope.started)));
     return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0), looked: listed !== undefined };
   }
 }
 
-function commandStillInScope(scope: Scope): boolean {
+async function activeScopes(pattern: string): Promise<Scope[]> {
+  const out = await systemctl(["show", "--property=Id,ActiveState,ControlGroup,Description", "--", pattern]);
+  return out.split(/\n\s*\n/).flatMap((block) => {
+    const fields = Object.fromEntries(block.split("\n").flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])));
+    if (fields.ActiveState !== "active" || !fields.Id || !fields.ControlGroup) return [];
+    return [{ unit: fields.Id, cgroup: fields.ControlGroup, description: fields.Description ?? "" }];
+  });
+}
+
+async function belongsTo(pid: number, key: string, bot: string, child: string): Promise<boolean> {
+  const env = (await readFile(`/proc/${pid}/environ`, "utf8").catch(() => "")).split("\0");
+  if (!env.includes(`POTS_CHILD=${child}`) || !env.includes(`POTS_BOT=${bot}`)) return false;
+  const home = env.find((item) => item.startsWith("POTS_HOME="))?.slice("POTS_HOME=".length);
+  const user = env.find((item) => item.startsWith("HOME="))?.slice("HOME=".length);
+  return home !== undefined ? homeKey(home) === key : !!user && homeKey(join(user, ".pots")) === key;
+}
+
+function commandStillInScope(scope: CommandScope): boolean {
   try {
     return readFileSync(`/proc/${scope.pid}/cgroup`, "utf8")
       .split("\n")
@@ -196,19 +233,22 @@ function commandStillInScope(scope: Scope): boolean {
   }
 }
 
-async function describe(scope: Scope): Promise<LeftScope> {
+async function processes(scope: Scope): Promise<number[]> {
   // cgroup v2 (https://docs.kernel.org/admin-guide/cgroup-v2.html), or the systemd hierarchy of v1 (https://systemd.io/CGROUP_DELEGATION/).
   const root = existsSync("/sys/fs/cgroup/cgroup.controllers") ? "/sys/fs/cgroup" : "/sys/fs/cgroup/systemd";
-  const pids = await readFile(join(root, scope.cgroup, "cgroup.procs"), "utf8")
+  return readFile(join(root, scope.cgroup, "cgroup.procs"), "utf8")
     .then((text) => text.split("\n").filter(Boolean).map(Number))
     .catch(() => [] as number[]);
+}
+
+async function describe(scope: Scope, pids: number[], since: number | undefined): Promise<LeftScope> {
   const started = await Promise.all(pids.map(async (pid) => ({ pid, at: await startTime(pid) })));
   const oldest = started.sort((a, b) => a.at - b.at)[0];
   const first = oldest ? await readFile(`/proc/${oldest.pid}/cmdline`, "utf8").catch(() => "") : "";
   const command = first.split("\0").filter(Boolean).join(" ");
   return {
     unit: scope.unit,
-    started: scope.started,
+    ...(since === undefined ? {} : { started: since }),
     processes: pids.length,
     ...(command ? { first: command.length > COMMAND_CHARS ? `${command.slice(0, COMMAND_CHARS)}…` : command } : {}),
   };

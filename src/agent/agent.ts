@@ -72,7 +72,7 @@ import {
   leftRunning,
   PERSON_CAME,
   personWaits,
-  starterOf,
+  readerOf,
   type Tidied,
   WaitInterrupted,
 } from "./children.ts";
@@ -1107,7 +1107,7 @@ export class Agent {
         return { marked, ...stopOf(state, each) };
       });
       await endWaits(tx, records);
-      return { title: record.title, stops, starter: starterOf(state, record) };
+      return { title: record.title, stops, parent: record.parent === undefined ? undefined : state.children[record.parent]?.conversationId };
     }, context);
     if (!found) return `No child ${id}${by === undefined ? "" : " of yours"}.`;
     for (const stop of found.stops) if (stop.marked) this.crashTests.afterStopMark?.(stop.id);
@@ -1116,9 +1116,15 @@ export class Agent {
     if (found.stops[0]?.id !== id) return `${id} ("${found.title}") was stopped before.`;
     const below = found.stops.slice(1).map((stop) => stop.id);
     const { scopes } = this.#options;
-    if (scopes && found.starter !== undefined) {
-      const note = leftRunning(`child-stop-left:${id}`, found.stops[0], "was stopped", below, await scopes.left(found.stops.map((stop) => stop.id)), Date.now());
-      if (note) await (await this.#harness.conversation(found.starter, context))?.submit(note, context);
+    const left = scopes ? await scopes.left(found.stops.map((stop) => stop.id)) : [];
+    if (left?.length !== 0) {
+      const parent = found.parent === undefined ? undefined : await this.#harness.conversation(found.parent, context);
+      await this.#root.commit(async (tx) => {
+        const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
+        const reader = readerOf(state, state.children[id]!);
+        const to = reader.conversationId === ROOT_CONVERSATION_ID ? this.#root : parent;
+        await to?.admit(tx, leftRunning(`child-stop-left:${id}`, { id, title: found.title }, "was stopped", below, left, Date.now(), reader));
+      }, context);
     }
     return `Stopped ${id} ("${found.title}")${below.length > 0 ? ` and the children it started: ${below.join(", ")}` : ""}. Nothing comes back from ${below.length > 0 ? "them" : "it"}.`;
   }

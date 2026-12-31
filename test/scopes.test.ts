@@ -459,9 +459,9 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
     expect(line("main", scope("left.pid"))).toContain(`: 2 processes; the oldest: ${process.execPath} -e require('fs').appendFileSync('left.pid'`);
   });
 
-  it("finds a job that moved to another scope with a HOME of its own, where the gateway has no POTS_HOME", async () => {
+  it("lists no job of another Pots home that differs only by HOME, though it has the same bot and child", async () => {
     const user = mkdtempSync(join(tmpdir(), "pots-user-"));
-    const job = () => `mkdir -p own; HOME="$PWD/own" systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- ${stay("left.pid")} >/dev/null 2>&1 &`;
+    const job = () => [LEAVE, `mkdir -p other; HOME="$PWD/other" systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- ${stay("other.pid")} >/dev/null 2>&1 &`].join("\n");
     model = await startFakeModel((request) => {
       if (isChild(request)) return steps(request) === 0 ? bash(job()) : { text: "worker done" };
       return request.messages.at(-1)?.content.includes("start job") ? start("worker") : { text: "done" };
@@ -475,10 +475,12 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
     });
     await gateway.start();
     say("start job");
+    await waitFor(() => pids("other.pid").length === 1, { what: "the job of the other home" });
     await ended("c1");
     await nextWake();
     expect(notes("main")).toHaveLength(1);
     expect(line("main", scope("left.pid"))).toContain("1 process; the oldest: ");
+    expect(notes("main")[0]).not.toContain(scope("other.pid"));
   });
 
   it("tells a working child that stopped its child what the children below that one left running", async () => {

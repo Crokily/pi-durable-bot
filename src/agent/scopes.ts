@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -217,8 +216,10 @@ async function activeScopes(pattern: string): Promise<Scope[]> {
 
 async function belongsTo(pid: number, key: string, bot: string, child: string): Promise<boolean> {
   const env = (await readFile(`/proc/${pid}/environ`, "utf8").catch(() => "")).split("\0");
-  const home = env.find((item) => item.startsWith("POTS_HOME="))?.slice("POTS_HOME=".length) ?? join(homedir(), ".pots");
-  return env.includes(`POTS_CHILD=${child}`) && env.includes(`POTS_BOT=${bot}`) && homeKey(home) === key;
+  const value = (name: string) => env.find((item) => item.startsWith(`${name}=`))?.slice(name.length + 1);
+  const user = value("HOME");
+  const home = value("POTS_HOME") ?? (user && join(user, ".pots"));
+  return value("POTS_CHILD") === child && value("POTS_BOT") === bot && !!home && homeKey(home) === key;
 }
 
 function commandStillInScope(scope: CommandScope): boolean {

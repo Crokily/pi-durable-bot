@@ -189,8 +189,7 @@ export class CommandScopes {
         if (pids.length === 0) return;
         if (command && scope.description === `Command of Pots bot ${this.#bot}, child ${child}`) return describe(scope, pids, command.started);
         const owned = await Promise.all(pids.map((pid) => belongsTo(pid, this.support.key, this.#bot, child)));
-        const matching = pids.filter((_, index) => owned[index]);
-        if (matching.length) return describe(scope, matching, command?.started);
+        if (owned.includes(true)) return describe(scope, pids, command?.started);
       }),
     );
     return left.filter((scope) => scope !== undefined);
@@ -217,10 +216,8 @@ async function activeScopes(pattern: string): Promise<Scope[]> {
 
 async function belongsTo(pid: number, key: string, bot: string, child: string): Promise<boolean> {
   const env = (await readFile(`/proc/${pid}/environ`, "utf8").catch(() => "")).split("\0");
-  if (!env.includes(`POTS_CHILD=${child}`) || !env.includes(`POTS_BOT=${bot}`)) return false;
   const home = env.find((item) => item.startsWith("POTS_HOME="))?.slice("POTS_HOME=".length);
-  const user = env.find((item) => item.startsWith("HOME="))?.slice("HOME=".length);
-  return home !== undefined ? homeKey(home) === key : !!user && homeKey(join(user, ".pots")) === key;
+  return env.includes(`POTS_CHILD=${child}`) && env.includes(`POTS_BOT=${bot}`) && home !== undefined && homeKey(home) === key;
 }
 
 function commandStillInScope(scope: CommandScope): boolean {

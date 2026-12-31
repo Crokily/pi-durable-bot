@@ -249,11 +249,13 @@ export async function finishChild(tx: Tx, state: ChildrenState, child: ChildReco
   }
   delete child.notices;
   await endWaits(tx, [child]);
-  for (const notice of unread) await writeNotice(tx, notice);
+  const above = (record: ChildRecord) => (record.parent === undefined ? undefined : state.children[record.parent]);
+  let starter = above(child);
+  while (starter && !isWorking(starter)) starter = above(starter);
+  const reader = starter && (await tx.doc(LiveDoc, starter.conversationId)).run ? starter : undefined;
+  for (const notice of unread) await writeNotice(tx, notice, reader);
   if (child.stoppedByApp) await writeNotice(tx, toldOfApp(`app-stop:${child.id}`, `stopped your child ${child.id} "${child.title}"]`, now));
   if (left === undefined) return;
-  const parent = child.parent === undefined ? undefined : state.children[child.parent];
-  const reader = parent && isWorking(parent) && (await tx.doc(LiveDoc, parent.conversationId)).run ? parent : undefined;
   const stopped = child.stoppedAt !== undefined;
   const requestId = stopped ? `child-stop-left:${child.id}` : `child-left:${child.reporters.at(-1)}`;
   const content = `[your child ${child.id} "${child.title}" ${stopped ? "was stopped" : "ended"}]\n${left}`;

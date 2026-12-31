@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel, wakes } from "./support/fake-model.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
@@ -291,20 +291,22 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
     agentRequests(model).findLast((request) => who === "main" ? !isChild(request) : isChild(request) && request.messages[0]?.content.includes(`you are child ${who}]`))?.messages ?? [];
   const result = (who: string, prefix: string) => messages(who).find((message) => message.role === "tool" && message.content.startsWith(prefix))?.content;
   const notes = (who: string) => messages(who).filter((message) => message.role === "user" && message.content.startsWith("[your child ")).map((message) => message.content);
+  const line = (who: string, unit: string) => notes(who)[0]?.split("\n").find((each) => each.startsWith(`- ${unit}: `));
   const waiting = () => gateway.query("SELECT 1 FROM pi_tasks WHERE status = 'sleeping' AND record LIKE '%bot.child-ended%'").length > 0;
   const ended = (id: string) => waitFor(async () => new RegExp(`^${id} "[^"]+": ended`, "m").test(await gateway.command("children")), { what: `${id} to end` });
   const finish = () => writeFileSync(workspace("finish"), "");
+  const task = (args: Record<string, unknown>) => ({ call: { name: "task", arguments: args } });
+  const start = (title: string) => task({ action: "start", title, brief: title });
+  const bash = (command: string) => ({ call: { name: "bash", arguments: { command } } });
+  const steps = (request: FakeRequest) => request.messages.filter((message) => message.role === "tool").length;
 
-  async function startWorker(parent: "main" | "waiting" | "answering" | "ended", command = LEAVE) {
+  async function startWorker(parent: "main" | "waiting" | "answering" | "ended", command = () => LEAVE) {
     const worker = parent === "main" ? "c1" : "c2";
     const answer = Promise.withResolvers<void>();
-    const task = (args: Record<string, unknown>) => ({ call: { name: "task", arguments: args } });
-    const start = (title: string) => task({ action: "start", title, brief: title });
     const wait = () => task({ action: "wait", children: [worker] });
-    const bash = (command: string) => ({ call: { name: "bash", arguments: { command } } });
     model = await startFakeModel(async (request) => {
       const last = request.messages.at(-1);
-      const step = request.messages.filter((message) => message.role === "tool").length;
+      const step = steps(request);
       if (!isChild(request)) {
         if (last?.role === "user") {
           if (last.content.includes("start job")) return start(parent === "main" ? "worker" : "starter");
@@ -320,7 +322,7 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
         return { text: "done" };
       }
       if (request.messages[0]?.content.includes(`you are child ${worker}]`)) {
-        if (step === 0) return bash(command);
+        if (step === 0) return bash(command());
         if (step === 1) return bash("echo $$ > waited.pid; until [ -e finish ]; do sleep 0.1; done");
         return { text: "worker done" };
       }
@@ -447,22 +449,74 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
     expectLeft("main", "c2", "stopped");
   });
 
+  it("counts every process of the scope a job moved to, and names its oldest, which no longer shows the child in its environment", async () => {
+    const job = ["cat > job.sh <<'EOF'", "sleep 0.3", "sleep 60 &", `exec env -i ${stay("left.pid")}`, "EOF"];
+    await startWorker("main", () => [...job, `systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- bash job.sh >/dev/null 2>&1 &`].join("\n"));
+    finish();
+    await ended("c1");
+    await nextWake();
+    expect(notes("main")).toHaveLength(1);
+    expect(line("main", scope("left.pid"))).toContain(`: 2 processes; the oldest: ${process.execPath} -e require('fs').appendFileSync('left.pid'`);
+  });
+
+  it("finds a job that moved to another scope with a HOME of its own, where the gateway has no POTS_HOME", async () => {
+    const user = mkdtempSync(join(tmpdir(), "pots-user-"));
+    const job = () => `mkdir -p own; HOME="$PWD/own" systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- ${stay("left.pid")} >/dev/null 2>&1 &`;
+    model = await startFakeModel((request) => {
+      if (isChild(request)) return steps(request) === 0 ? bash(job()) : { text: "worker done" };
+      return request.messages.at(-1)?.content.includes("start job") ? start("worker") : { text: "done" };
+    });
+    gateway = new TestGateway({ model, env: { POTS_HOME: undefined, HOME: user } });
+    symlinkSync(gateway.home, join(user, ".pots"));
+    onTestFinished(() => {
+      const slice = `app-pots-${createHash("sha256").update(join(user, ".pots")).digest("hex").slice(0, 8)}.slice`;
+      execFileSync("systemctl", ["--user", "stop", slice], { stdio: "ignore", timeout: WAIT_MS });
+      rmSync(user, { recursive: true, force: true });
+    });
+    await gateway.start();
+    say("start job");
+    await ended("c1");
+    await nextWake();
+    expect(notes("main")).toHaveLength(1);
+    expect(line("main", scope("left.pid"))).toContain("1 process; the oldest: ");
+  });
+
+  it("tells a working child that stopped its child what the children below that one left running", async () => {
+    model = await startFakeModel((request) => {
+      const step = steps(request);
+      const brief = request.messages[0]?.content ?? "";
+      if (!isChild(request)) return request.messages.at(-1)?.content.includes("start job") ? start("top") : { text: "done" };
+      if (brief.includes("you are child c1]")) return [start("middle"), bash("until [ -e finish ]; do sleep 0.1; done"), task({ action: "stop", child: "c2" })][step] ?? { text: "top done" };
+      if (brief.includes("you are child c2]")) return [start("worker"), task({ action: "wait", children: ["c3"] })][step] ?? { text: "middle done" };
+      return [bash(LEAVE), bash("echo $$ > waited.pid; until [ -e never ]; do sleep 0.1; done")][step] ?? { text: "worker done" };
+    });
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    say("start job");
+    await waitFor(() => pids("left.pid").length === 1 && pids("waited.pid").length === 1, { what: "the grandchild's background process and busy bash" });
+    finish();
+    await ended("c1");
+    await nextWake();
+    expect(result("c1", "Stopped c2")).toContain("and the children it started: c3");
+    expectLeft("c1", "c3", "stopped");
+    expect(notes("main")).toEqual([]);
+  });
+
   it.runIf(existsSync("/usr/bin/google-chrome"))("tells the main agent where Chrome runs after the starter ends and the main agent stops its child", async () => {
     const chrome =
       'mkdir -p config cache; DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" XDG_CONFIG_HOME="$PWD/config" XDG_CACHE_HOME="$PWD/cache" nohup google-chrome --headless=new ' +
       "--disable-gpu --disable-dev-shm-usage --no-sandbox --no-first-run --disable-background-networking " +
       '--remote-debugging-port=0 --user-data-dir="$PWD/profile" about:blank </dev/null >chrome.log 2>&1 & echo $! > left.pid';
     try {
-      await startWorker("ended", chrome);
+      await startWorker("ended", () => chrome);
       await waitFor(() => existsSync(workspace("profile/DevToolsActivePort")), { what: "Chrome to start" });
       say("stop job");
       await waitFor(() => !!result("main", "Stopped c2"), { what: "task stop to return" });
       await waitFor(() => !alive(pid("waited.pid")), { what: "the busy bash to stop" });
-      const browser = scope("left.pid");
-      expect(browser).toBe(`app-com.google.Chrome-${pid("left.pid")}.scope`);
+      const command = readFileSync(`/proc/${pid("left.pid")}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
       expect(notes("main")).toHaveLength(1);
       expect(notes("main")[0]).toContain("[your child c2 ");
-      expect(notes("main")[0]).toContain(browser);
+      expect(line("main", scope("left.pid"))).toContain(`; the oldest: ${command.slice(0, 60)}`);
     } finally {
       const browser = pid("left.pid");
       if (browser && alive(browser) && readFileSync(`/proc/${browser}/cmdline`, "utf8").includes(`--user-data-dir=${workspace("profile")}`)) {

@@ -20,6 +20,7 @@ import {
   type LiveState,
   type ModelRef,
   ROOT_CONVERSATION_ID,
+  type SubmissionId,
   type SubmissionRecord,
   type TaskId,
   type Tx,
@@ -49,6 +50,7 @@ export type ChildRecord = {
   result?: { failed?: string };
   waiters?: string[];
   told?: string[];
+  notices?: SubmissionId[];
 };
 
 export type ChildrenState = {
@@ -217,6 +219,49 @@ export async function endWaits(tx: Tx, records: readonly ChildRecord[]): Promise
   await Promise.all(deliveries);
 }
 
+type Notice = { requestId: string; entry: { kind: string; model: { role: "user"; content: string; timestamp: number }[] } };
+
+// A busy conversation takes a write at the next boundary. Admission cannot read tables after tx.signal. See https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/src/harness/submissions.ts
+async function writeNotice(tx: Tx, { requestId, entry }: Notice, reader?: ChildRecord): Promise<void> {
+  const conversationId = reader?.conversationId ?? ROOT_CONVERSATION_ID;
+  const write = { type: "write" as const, conversationId, requestId };
+  if ((await tx.doc(LiveDoc, conversationId)).run) {
+    const { id } = await tx.createSubmission({ ...write, status: "queued" });
+    (await tx.doc(InboxDoc, conversationId)).items.push({ id, mode: "write", entry });
+    if (reader) reader.notices = [...(reader.notices ?? []), id];
+  } else {
+    const placed = await tx.appendEntry(conversationId, entry);
+    await tx.createSubmission({ ...write, status: "done", entry: placed.id });
+  }
+}
+
+export async function finishChild(tx: Tx, state: ChildrenState, child: ChildRecord, left: string | undefined, now: number): Promise<void> {
+  const unread: Notice[] = [];
+  for (const id of child.notices ?? []) {
+    const write = await tx.submission(id);
+    if (write?.type !== "write" || !write.requestId) continue;
+    const answer = child.reported.at(-1);
+    if (answer && write.entry && write.entry < answer) continue;
+    const entry = write.entry
+      ? await tx.entry(write.entry)
+      : (await tx.doc(InboxDoc, child.conversationId)).items.find((item) => item.id === id)?.entry;
+    if (entry && "model" in entry) unread.push({ requestId: write.requestId, entry: { kind: "bot.child-left", model: entry.model as Notice["entry"]["model"] } });
+  }
+  delete child.notices;
+  await endWaits(tx, [child]);
+  const above = (record: ChildRecord) => (record.parent === undefined ? undefined : state.children[record.parent]);
+  let starter = above(child);
+  while (starter && !isWorking(starter)) starter = above(starter);
+  const reader = starter && (await tx.doc(LiveDoc, starter.conversationId)).run ? starter : undefined;
+  for (const notice of unread) await writeNotice(tx, notice, reader);
+  if (child.stoppedByApp) await writeNotice(tx, toldOfApp(`app-stop:${child.id}`, `stopped your child ${child.id} "${child.title}"]`, now));
+  if (left === undefined) return;
+  const stopped = child.stoppedAt !== undefined;
+  const requestId = stopped ? `child-stop-left:${child.id}` : `child-left:${child.reporters.at(-1)}`;
+  const content = `[your child ${child.id} "${child.title}" ${stopped ? "was stopped" : "ended"}]\n${left}`;
+  await writeNotice(tx, { requestId, entry: { kind: "bot.child-left", model: [{ role: "user", content, timestamp: now }] } }, reader);
+}
+
 export function keepAnswer(record: ChildRecord, answer: EntryId): void {
   if (record.reported.includes(answer)) return;
   record.reported.push(answer);
@@ -273,6 +318,7 @@ export interface ChildrenHost {
   failed(failure: ChildFailure, context: Context): Promise<string>;
   withdraw(submission: string, conversationId?: ConversationId): Promise<void>;
   stop(id: string, byApp: boolean): Promise<string>;
+  leftBy(child: string): Promise<string | undefined>;
   activity(conversationId: ConversationId): Promise<ChildActivity | undefined>;
   interrupt(child: ChildInfo): Promise<string>;
   settled(conversationId: string): void;
@@ -407,14 +453,15 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
   type ReporterInput = { child: string; conversationId: ConversationId; message: string; about?: string };
   type ReporterState = { phase: "deliver" } | { phase: "report"; end?: { status: "answered" | "failed"; text: string } };
 
-  const finish = async (tx: Tx, state: ChildrenState, reporter: string, now: number) => {
+  const finish = async (tx: Tx, state: ChildrenState, reporter: string, now: number, left?: string) => {
     const id = state.live[reporter];
     delete state.live[reporter];
     const child = id === undefined ? undefined : state.children[id];
     if (!child || Object.values(state.live).includes(child.id)) return;
-    if (child.since !== undefined && child.stoppedAt === undefined) child.endedAt = now;
+    if (child.stoppedAt !== undefined) return;
+    child.endedAt = now;
     delete child.since;
-    await endWaits(tx, [child]);
+    await finishChild(tx, state, child, left, now);
   };
 
   const background = { ownership: { kind: "conversation" }, background: true, conversationId: ROOT_CONVERSATION_ID } as const;
@@ -494,11 +541,12 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
             parent = { id: to, message };
           }
         }
+        const left = await host.leftBy(reporter.input.child);
         await runtime.commit(async (tx) => {
           const state = await tx.doc(Children, runtime.conversationId);
           const record = state.children[reporter.input.child];
           if (end && record && (end.status === "answered" || record.stoppedAt === undefined)) record.result = end.status === "failed" ? { failed: end.text } : {};
-          await finish(tx, state, String(reporter.id), runtime.now());
+          await finish(tx, state, String(reporter.id), runtime.now(), left);
           const to = parent === undefined ? undefined : state.children[parent.id];
           if (to && to.stoppedAt === undefined && record && record.stoppedAt === undefined) {
             record.told = [...(record.told ?? []), await deliver(tx, state, to, parent!.message, runtime.now(), record.id)];

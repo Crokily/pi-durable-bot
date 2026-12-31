@@ -4,7 +4,7 @@ import type { Failing } from "../agent/availability.ts";
 import type { CommandRecord, RunningCommand } from "../agent/background.ts";
 import { callPictureLine } from "../agent/call-pictures.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
-import type { LeftScope } from "../agent/scopes.ts";
+import { type LeftScope, scopeList } from "../agent/scopes.ts";
 import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
@@ -135,15 +135,7 @@ ${lines.join("\n")}
 }
 
 export function renderLeftScopes(scopes: readonly LeftScope[], now: number): string {
-  const lines = scopes.map((scope) => {
-    const processes = `${scope.processes} ${scope.processes === 1 ? "process" : "processes"}`;
-    return `- ${scope.unit}: started ${formatTime(scope.started)}, ${processes}${scope.first ? `; the oldest: ${scope.first}` : ""}`;
-  });
-  return [
-    `When Pots started at ${formatTime(now)}, commands you ran before it stopped had left these running, each in its systemd scope:`,
-    ...lines,
-    "They run until they end or you stop them (systemctl --user stop <scope>).",
-  ].join("\n");
+  return scopeList(scopes, `When Pots started at ${formatTime(now)}, commands you ran before it stopped had left these running, each in its systemd scope:`);
 }
 
 export function renderReleaseNotice(latest: string, running: string, bots: readonly string[]): string {

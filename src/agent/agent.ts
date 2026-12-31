@@ -66,6 +66,7 @@ import {
   descendants,
   endWaits,
   failureRequestId,
+  finishChild,
   keepAnswer,
   lastStep,
   lastTidied,
@@ -74,7 +75,7 @@ import {
   type Tidied,
   WaitInterrupted,
 } from "./children.ts";
-import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfApp } from "./app-calls.ts";
+import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade } from "./app-calls.ts";
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { Choices, ChoicesSent } from "../core/choices.ts";
@@ -88,7 +89,7 @@ import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, withAgeNote } from "./memory.ts";
 import { modelRef, notOffered, POTS_IDENTITY, requireModel, within } from "./models.ts";
 import { photonImages } from "./photon.ts";
-import type { CommandScopes } from "./scopes.ts";
+import { type CommandScopes, scopeList } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
 import { CacheRetentions } from "./retention.ts";
 import { ToolEnvironments } from "./tool-environment.ts";
@@ -726,6 +727,7 @@ export class Agent {
         await self().#harness.abortSubmission(Number(submission) as SubmissionId, context, conversation);
       },
       stop: (id, byApp) => self().stopChild(id, undefined, byApp),
+      leftBy: (child) => self().#leftBy(child),
       activity: (conversation) => self().#activity(conversation),
       interrupt: (child) => self().interruptChild(child),
       settled: (conversation) => self().#releaseScreen(conversation),
@@ -1103,7 +1105,7 @@ export class Agent {
         delete each.since;
         return { marked, ...stopOf(state, each) };
       });
-      await endWaits(tx, records);
+      if (!this.#options.scopes) await endWaits(tx, records);
       return { title: record.title, stops };
     }, context);
     if (!found) return `No child ${id}${by === undefined ? "" : " of yours"}.`;
@@ -1113,6 +1115,21 @@ export class Agent {
     if (found.stops[0]?.id !== id) return `${id} ("${found.title}") was stopped before.`;
     const below = found.stops.slice(1).map((stop) => stop.id);
     return `Stopped ${id} ("${found.title}")${below.length > 0 ? ` and the children it started: ${below.join(", ")}` : ""}. Nothing comes back from ${below.length > 0 ? "them" : "it"}.`;
+  }
+
+  async #leftBy(child: string): Promise<string | undefined> {
+    const scopes = this.#options.scopes;
+    if (!scopes) return undefined;
+    let text: string;
+    try {
+      const left = await scopes.leftBy(child);
+      if (left.length === 0) return undefined;
+      text = scopeList(left, "Its commands left these running, each in its systemd scope:");
+    } catch (error) {
+      this.#options.log("could not check what a child left running", { child, error: String(error) });
+      text = `Pots could not check what its commands left running: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}`;
+    }
+    return this.#options.secrets?.mask(text) ?? text;
   }
 
   async #finishStop(stop: Stop): Promise<void> {
@@ -1125,10 +1142,12 @@ export class Agent {
     await (await this.#harness.conversation(stop.conversationId, context))?.abort(context);
     await this.#withdrawFailures(stop);
     this.#releaseScreen(String(stop.conversationId));
+    const left = await this.#leftBy(stop.id);
     await this.#root.commit(async (tx) => {
-      const record = (await tx.doc(Children, ROOT_CONVERSATION_ID)).children[stop.id];
-      if (!record) return;
-      if (record.stoppedByApp) await this.#root.admit(tx, toldOfApp(`app-stop:${stop.id}`, `stopped your child ${stop.id} "${record.title}"]`, Date.now()));
+      const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
+      const record = state.children[stop.id];
+      if (!record || record.stopFinished) return;
+      await finishChild(tx, state, record, left, Date.now());
       record.stopFinished = true;
     }, context);
   }

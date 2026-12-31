@@ -4,7 +4,7 @@ import type { Failing } from "../agent/availability.ts";
 import type { CommandRecord, RunningCommand } from "../agent/background.ts";
 import { callPictureLine } from "../agent/call-pictures.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
-import type { LeftScope } from "../agent/scopes.ts";
+import { type LeftScope, listLeftScopes } from "../agent/scopes.ts";
 import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
@@ -106,7 +106,7 @@ ${facts.scopes ? `${scopesLine(facts.scopes)}\n` : ""}- MCP servers are pi's, se
 }
 
 function scopesLine({ slice, prefix }: { slice: string; prefix: string }): string {
-  return `- Each command you run with bash or screen, and each command of your routines, runs in a systemd scope of its own, ${prefix}-<process ID>-<id>.scope, in ${slice}. When memory runs out, the system usually stops the command that uses the most, not Pots. What a command leaves running when it returns, such as a browser, a server or a nohup job, stays in its scope and runs on, also when Pots restarts; a command that Pots still waits on when it stops is stopped, with what it started. When Pots' service is stopped on purpose (systemctl stop, pots service uninstall), everything in ${slice} stops. systemctl --user list-units '${prefix}-*' lists your scopes, systemctl --user status <scope> shows what runs in one, and systemctl --user stop <scope> stops it. After Pots starts again, your next wake lists the scopes your commands left running.`;
+  return `- Each command you run with bash or screen, and each command of your routines, runs in a systemd scope of its own, ${prefix}-<process ID>-<id>.scope, in ${slice}. When memory runs out, the system usually stops the command that uses the most, not Pots. What a command leaves running when it returns, such as a browser, a server or a nohup job, stays in its scope and runs on, also when Pots restarts; a command that Pots still waits on when it stops is stopped, with what it started. When Pots' service is stopped on purpose (systemctl stop, pots service uninstall), everything in ${slice} stops. systemctl --user list-units '${prefix}-*' lists your scopes, systemctl --user status <scope> shows what runs in one, and systemctl --user stop <scope> stops it. After Pots starts again, your next wake lists the scopes your commands left running; when a child of yours ends or is stopped, you are told which scopes its commands left running.`;
 }
 
 export interface ModelNotes {
@@ -135,15 +135,7 @@ ${lines.join("\n")}
 }
 
 export function renderLeftScopes(scopes: readonly LeftScope[], now: number): string {
-  const lines = scopes.map((scope) => {
-    const processes = `${scope.processes} ${scope.processes === 1 ? "process" : "processes"}`;
-    return `- ${scope.unit}: started ${formatTime(scope.started)}, ${processes}${scope.first ? `; the oldest: ${scope.first}` : ""}`;
-  });
-  return [
-    `When Pots started at ${formatTime(now)}, commands you ran before it stopped had left these running, each in its systemd scope:`,
-    ...lines,
-    "They run until they end or you stop them (systemctl --user stop <scope>).",
-  ].join("\n");
+  return listLeftScopes(`When Pots started at ${formatTime(now)}, commands you ran before it stopped had left these running`, scopes);
 }
 
 export function renderReleaseNotice(latest: string, running: string, bots: readonly string[]): string {

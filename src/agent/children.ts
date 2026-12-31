@@ -26,6 +26,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { arr, bool, num, obj, opt, str } from "@earendil-works/pi-schema";
 import { AN_APP, calledByApp, notMade, toldOfApp } from "./app-calls.ts";
+import { type LeftScope, listLeftScopes } from "./scopes.ts";
 
 export type ChildRecord = {
   id: string;
@@ -217,6 +218,18 @@ export async function endWaits(tx: Tx, records: readonly ChildRecord[]): Promise
   await Promise.all(deliveries);
 }
 
+export function leftRunning(requestId: string, child: Pick<ChildRecord, "id" | "title">, how: "ended" | "was stopped", below: readonly string[], left: readonly LeftScope[] | undefined, at: number) {
+  if (left?.length === 0) return undefined;
+  const they = below.length > 0 ? "they" : "it";
+  const head = `[your child ${child.id} "${child.title}" ${how}${below.length > 0 ? `, with the children it started: ${below.join(", ")}` : ""}]`;
+  const body = left === undefined ? `Pots could not look at what commands ${they} ran left running: systemctl --user show failed.` : listLeftScopes(`Commands ${they} ran left these running`, left);
+  return { type: "write" as const, requestId, entry: { kind: "bot.child-left", model: [{ role: "user" as const, content: `${head}\n${body}`, timestamp: at }] } };
+}
+
+export function starterOf(state: Readonly<ChildrenState>, child: Readonly<ChildRecord>): ConversationId | undefined {
+  return child.parent === undefined ? ROOT_CONVERSATION_ID : state.children[child.parent]?.conversationId;
+}
+
 export function keepAnswer(record: ChildRecord, answer: EntryId): void {
   if (record.reported.includes(answer)) return;
   record.reported.push(answer);
@@ -276,6 +289,7 @@ export interface ChildrenHost {
   activity(conversationId: ConversationId): Promise<ChildActivity | undefined>;
   interrupt(child: ChildInfo): Promise<string>;
   settled(conversationId: string): void;
+  left(children: readonly string[]): Promise<readonly LeftScope[] | undefined>;
   saveResult(name: string, text: string): Promise<string>;
   beforeStart?(starter: string): Promise<void>;
   beforeKeep?(child: string, signal: AbortSignal): Promise<void>;
@@ -417,6 +431,13 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     await endWaits(tx, [child]);
   };
 
+  const endedBy = (state: Readonly<ChildrenState>, reporter: string) => {
+    const id = state.live[reporter];
+    const child = id === undefined ? undefined : state.children[id];
+    if (!child || child.since === undefined || child.stoppedAt !== undefined) return undefined;
+    return Object.entries(state.live).some(([each, live]) => live === child.id && each !== reporter) ? undefined : child;
+  };
+
   const background = { ownership: { kind: "conversation" }, background: true, conversationId: ROOT_CONVERSATION_ID } as const;
 
   const deliver = async (tx: Tx, state: ChildrenState, record: ChildRecord, message: string, now: number, about?: string) => {
@@ -494,9 +515,20 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
             parent = { id: to, message };
           }
         }
+        const tell = async () => {
+          const state = await runtime.snapshot(Children, runtime.conversationId, context);
+          const child = state && endedBy(state, String(reporter.id));
+          const starter = state && child && starterOf(state, child);
+          if (!child || starter === undefined) return undefined;
+          const note = leftRunning(`child-end-left:${reporter.id}`, child, "ended", [], await host.left([child.id]), runtime.now());
+          const to = note && (await runtime.conversation(starter, context));
+          return note && to && { to, note };
+        };
+        const told = await tell();
         await runtime.commit(async (tx) => {
           const state = await tx.doc(Children, runtime.conversationId);
           const record = state.children[reporter.input.child];
+          if (told && endedBy(state, String(reporter.id))) await told.to.admit(tx, told.note);
           if (end && record && (end.status === "answered" || record.stoppedAt === undefined)) record.result = end.status === "failed" ? { failed: end.text } : {};
           await finish(tx, state, String(reporter.id), runtime.now());
           const to = parent === undefined ? undefined : state.children[parent.id];

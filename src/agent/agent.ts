@@ -69,8 +69,10 @@ import {
   keepAnswer,
   lastStep,
   lastTidied,
+  leftRunning,
   PERSON_CAME,
   personWaits,
+  starterOf,
   type Tidied,
   WaitInterrupted,
 } from "./children.ts";
@@ -729,6 +731,7 @@ export class Agent {
       activity: (conversation) => self().#activity(conversation),
       interrupt: (child) => self().interruptChild(child),
       settled: (conversation) => self().#releaseScreen(conversation),
+      left: async (children) => (options.scopes ? options.scopes.left(children) : []),
       saveResult: async (child, result) => {
         const dir = join(options.workspace, "child-results");
         await mkdir(dir, { recursive: true });
@@ -1104,7 +1107,7 @@ export class Agent {
         return { marked, ...stopOf(state, each) };
       });
       await endWaits(tx, records);
-      return { title: record.title, stops };
+      return { title: record.title, stops, starter: starterOf(state, record) };
     }, context);
     if (!found) return `No child ${id}${by === undefined ? "" : " of yours"}.`;
     for (const stop of found.stops) if (stop.marked) this.crashTests.afterStopMark?.(stop.id);
@@ -1112,6 +1115,11 @@ export class Agent {
     for (const stop of found.stops) await this.#finishStop(stop);
     if (found.stops[0]?.id !== id) return `${id} ("${found.title}") was stopped before.`;
     const below = found.stops.slice(1).map((stop) => stop.id);
+    const { scopes } = this.#options;
+    if (scopes && found.starter !== undefined) {
+      const note = leftRunning(`child-stop-left:${id}`, found.stops[0], "was stopped", below, await scopes.left(found.stops.map((stop) => stop.id)), Date.now());
+      if (note) await (await this.#harness.conversation(found.starter, context))?.submit(note, context);
+    }
     return `Stopped ${id} ("${found.title}")${below.length > 0 ? ` and the children it started: ${below.join(", ")}` : ""}. Nothing comes back from ${below.length > 0 ? "them" : "it"}.`;
   }
 

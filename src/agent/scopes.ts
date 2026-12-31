@@ -5,12 +5,14 @@ import { readFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { formatTime } from "../core/time.ts";
 
 const execFileAsync = promisify(execFile);
 const SYSTEMCTL_TIMEOUT_MS = 5_000;
 const COMMAND_CHARS = 120;
 const OOM_SCORE_ABOVE_GATEWAY = 200;
 const SCOPE_OPTIONS = ["--user", "--scope", "--quiet", "--collect"];
+const OF_CHILD = ", child ";
 
 export interface ScopeSupport {
   readonly systemdRun: string;
@@ -25,6 +27,7 @@ interface Scope {
   readonly pid: number;
   readonly started: number;
   readonly cgroup: string;
+  readonly child?: string;
 }
 
 export interface LeftScope {
@@ -96,6 +99,7 @@ export class CommandScopes {
   readonly support: ScopeSupport;
   readonly prefix: string;
   readonly #unit: RegExp;
+  readonly #description: string;
   readonly #script: string;
   #count = 0;
   #closing = false;
@@ -105,6 +109,7 @@ export class CommandScopes {
     this.support = support;
     this.prefix = `pots-${support.key}-${bot}`;
     this.#unit = new RegExp(`^${this.prefix}-(\\d+)-([0-9a-z]{3,})\\.scope$`);
+    this.#description = `Command of Pots bot ${bot}`;
     const { systemdRun, bash, slice } = support;
     const inner = `kill -USR1 "$PPID"; export -n ${COMMAND}; exec ${quote(bash)} -c "$${COMMAND}" 2>&3 3>&-`;
     // systemd-run --scope expands ${NAME} in the command it runs by default since systemd 258: https://github.com/systemd/systemd/blob/v258/NEWS#L34-L37
@@ -116,7 +121,7 @@ export class CommandScopes {
       "trap 's=1' USR1",
       "trap : TERM",
       `echo "$(($(</proc/self/oom_score_adj) + ${OOM_SCORE_ABOVE_GATEWAY}))" > /proc/self/oom_score_adj`,
-      `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} ${SCOPE_OPTIONS.join(" ")} --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description=${quote(`Command of Pots bot ${bot}`)} -- ${quote(bash)} -c ${quote(inner)} pots)`,
+      `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} ${SCOPE_OPTIONS.join(" ")} --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description=${quote(this.#description)}"\${POTS_CHILD:+${OF_CHILD}$POTS_CHILD}" -- ${quote(bash)} -c ${quote(inner)} pots)`,
       "c=$?",
       `[ "$s" = 1 ] && exit "$c"`,
       `exec ${quote(bash)} -c "$1" 2>&3 3>&-`,
@@ -162,18 +167,27 @@ export class CommandScopes {
   async #list(): Promise<Scope[] | undefined> {
     let out: string;
     try {
-      out = await systemctl(["show", "--property=Id,ActiveState,ControlGroup", "--", `${this.prefix}-*.scope`]);
+      out = await systemctl(["show", "--property=Id,ActiveState,ControlGroup,Description", "--", `${this.prefix}-*.scope`]);
     } catch {
       return undefined;
     }
+    const owner = `${this.#description}${OF_CHILD}`;
     const scopes: Scope[] = [];
     for (const block of out.split(/\n\s*\n/)) {
       const fields = Object.fromEntries(block.split("\n").flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])));
       const match = this.#unit.exec(fields.Id ?? "");
       if (!match || fields.ActiveState !== "active" || !fields.ControlGroup) continue;
-      scopes.push({ unit: fields.Id!, pid: Number(match[1]), started: parseInt(match[2]!.slice(0, -2), 36), cgroup: fields.ControlGroup });
+      const child = fields.Description?.startsWith(owner) ? fields.Description.slice(owner.length) : undefined;
+      scopes.push({ unit: fields.Id!, pid: Number(match[1]), started: parseInt(match[2]!.slice(0, -2), 36), cgroup: fields.ControlGroup, ...(child ? { child } : {}) });
     }
     return scopes;
+  }
+
+  async left(children: readonly string[]): Promise<LeftScope[] | undefined> {
+    const listed = await this.#list();
+    if (listed === undefined) return undefined;
+    const left = await Promise.all(listed.filter((scope) => scope.child !== undefined && children.includes(scope.child)).map((scope) => describe(scope)));
+    return left.filter((scope) => scope.processes > 0);
   }
 
   async recover(): Promise<{ stopped: string[]; left: LeftScope[]; looked: boolean }> {
@@ -184,6 +198,14 @@ export class CommandScopes {
     const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map((scope) => describe(scope)));
     return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0), looked: listed !== undefined };
   }
+}
+
+export function listLeftScopes(head: string, scopes: readonly LeftScope[]): string {
+  const lines = scopes.map((scope) => {
+    const processes = `${scope.processes} ${scope.processes === 1 ? "process" : "processes"}`;
+    return `- ${scope.unit}: started ${formatTime(scope.started)}, ${processes}${scope.first ? `; the oldest: ${scope.first}` : ""}`;
+  });
+  return [`${head}, each in its systemd scope:`, ...lines, "They run until they end or you stop them (systemctl --user stop <scope>)."].join("\n");
 }
 
 function commandStillInScope(scope: Scope): boolean {

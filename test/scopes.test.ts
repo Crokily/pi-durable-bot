@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, startFakeModel, wakes } from "./support/fake-model.ts";
+import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel, wakes } from "./support/fake-model.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 
@@ -55,9 +55,21 @@ const DOLLARS = `f=report.txt; echo "\${f%.txt} \${#f} $$ $(cat /proc/self/cgrou
 const OWN_AND_CHILD_OOM_SCORE = `echo "$(cat /proc/$$/oom_score_adj) $(cat /proc/self/oom_score_adj)"`;
 const LEADING_DOLLAR = `$BASH -c 'echo "\${0##*/} $$ $(cat /proc/self/cgroup)"' > leading.txt`;
 
+const KEEP = `setsid ${stay("kept.pid")} > /dev/null 2>&1 & echo kept one`;
+
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
+  if (isChild(request)) {
+    const ran = request.messages.filter((message) => message.role === "tool").length;
+    if (ran === 0) return { call: { name: "bash", arguments: { command: KEEP } } };
+    if (ran === 1 && request.messages[0]!.content.includes("then wait")) return { call: { name: "bash", arguments: { command: stay("waited.pid") } } };
+    return { text: "kept one" };
+  }
   if (last?.role !== "user") return { text: "done" };
+  if (last.content.includes("start a keeper")) return { call: { name: "task", arguments: { action: "start", title: "keeper", brief: "keep one running" } } };
+  if (last.content.includes("start a waiter")) return { call: { name: "task", arguments: { action: "start", title: "waiter", brief: "keep one running, then wait" } } };
+  if (last.content.includes("stop the waiter")) return { call: { name: "task", arguments: { action: "stop", child: "c1" } } };
+  if (last.content.includes("keep yours")) return { call: { name: "bash", arguments: { command: `setsid ${stay("main.pid")} > /dev/null 2>&1 & echo kept mine` } } };
   if (last.content.includes("leave one running")) return { call: { name: "bash", arguments: { command: LEAVE } } };
   if (last.content.includes("wait long")) return { call: { name: "bash", arguments: { command: WAIT } } };
   if (last.content.includes("where are you")) return { call: { name: "bash", arguments: { command: "cat /proc/self/cgroup > where.txt" } } };
@@ -79,6 +91,12 @@ const alive = (pid: number) => {
 const pids = (file: string) =>
   existsSync(join(gateway.botDir, "workspace", file)) ? readFileSync(join(gateway.botDir, "workspace", file), "utf8").split("\n").filter(Boolean).map(Number) : [];
 const pid = (file: string) => pids(file)[0]!;
+const mainRequests = () => agentRequests(model).filter((request) => !isChild(request));
+const toldMain = () => [...new Set(mainRequests().flatMap((request) => request.messages.filter((message) => message.role === "user" && message.content.startsWith("[your child ")).map((message) => message.content)))];
+const keptNote = (how: string) =>
+  new RegExp(
+    `^\\[your child c1 "(keeper|waiter)" ${how}\\]\\nCommands it ran left these running, each in its systemd scope:\\n- pots-${key()}-coworker-\\d+-[0-9a-z]+\\.scope: started .+, 1 process; the oldest: .*node.* -e .*kept\\.pid.*\\nThey run until they end or you stop them \\(systemctl --user stop <scope>\\)\\.$`,
+  );
 const oomScoreFile = () => `/proc/${readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim()}/oom_score_adj`;
 const key = () => gateway.slice.slice("app-pots-".length, -".slice".length);
 
@@ -245,6 +263,37 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     gateway.say("dm-alice", "alice", "hello again");
     await waitFor(() => wakes(model).length > before, { what: "the next wake" });
     expect(wakes(model).at(-1)).toContain("commands you ran before it stopped had left these running");
+  });
+
+  it("a stop of a child tells the agent that started it what the child's commands left running", async () => {
+    await setUp();
+    gateway.say("dm-alice", "alice", "keep yours");
+    await waitFor(() => pids("main.pid").length === 1, { what: "the process the main agent's command leaves" });
+    gateway.say("dm-alice", "alice", "start a waiter");
+    await waitFor(() => pids("kept.pid").length === 1 && pids("waited.pid").length === 1, { what: "the child's commands" });
+    gateway.say("dm-alice", "alice", "stop the waiter");
+    await waitFor(() => toldMain().length > 0, { what: "the note to the main agent" });
+    expect(toldMain()).toHaveLength(1);
+    expect(toldMain()[0]).toMatch(keptNote("was stopped"));
+    expect(alive(pid("kept.pid"))).toBe(true);
+    expect(alive(pid("waited.pid"))).toBe(false);
+    expect(alive(pid("main.pid"))).toBe(true);
+  });
+
+  it("a child's end tells the agent that started it what the child's commands left running, and wakes no one", async () => {
+    await setUp();
+    gateway.say("dm-alice", "alice", "keep yours");
+    await waitFor(() => pids("main.pid").length === 1, { what: "the process the main agent's command leaves" });
+    gateway.say("dm-alice", "alice", "start a keeper");
+    await waitFor(async () => pids("kept.pid").length === 1 && /^c1 "keeper": ended/m.test(await gateway.command("children")), { what: "the child to end" });
+    await pause(500);
+    const before = mainRequests().length;
+    await pause(1_000);
+    expect(mainRequests()).toHaveLength(before);
+    gateway.say("dm-alice", "alice", "hello again");
+    await waitFor(() => mainRequests().length > before, { what: "the next wake" });
+    expect(toldMain()).toHaveLength(1);
+    expect(toldMain()[0]).toMatch(keptNote("ended"));
   });
 
   it("as a systemd service: a restart keeps what commands left running, a stop on purpose ends it", async () => {

@@ -37,8 +37,14 @@ const EXPANSION = expansionWorks();
 let model: FakeModel;
 let gateway: TestGateway;
 
+const chromes: { pid: number; profile: string }[] = [];
+
 afterEach(async () => {
-  await gateway?.dispose();
+  try {
+    for (const { pid, profile } of chromes.splice(0)) await stopChrome(pid, profile);
+  } finally {
+    await gateway?.dispose();
+  }
   await model?.close();
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
@@ -82,6 +88,37 @@ const pids = (file: string) =>
 const pid = (file: string) => pids(file)[0]!;
 const oomScoreFile = () => `/proc/${readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim()}/oom_score_adj`;
 const key = () => gateway.slice.slice("app-pots-".length, -".slice".length);
+const scopeOf = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8").match(/\/([^/\n]+\.scope)$/m)![1]!;
+const move = (file: string, env = "") => `${env} systemd-run --user --scope --quiet --collect -- ${stay(file)} > /dev/null 2>&1 &`;
+const chrome = (file: string) =>
+  'mkdir -p config cache; DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" XDG_CONFIG_HOME="$PWD/config" XDG_CACHE_HOME="$PWD/cache" nohup google-chrome --headless=new ' +
+  "--disable-gpu --disable-dev-shm-usage --no-sandbox --no-first-run --disable-background-networking " +
+  `--remote-debugging-port=0 --user-data-dir="$PWD/profile" about:blank </dev/null >chrome.log 2>&1 & echo $! > ${file}`;
+
+async function startedChrome(file: string): Promise<number> {
+  const profile = join(gateway.botDir, "workspace", "profile");
+  await waitFor(() => pids(file).length === 1, { what: "Chrome's process" });
+  const browser = pid(file);
+  chromes.push({ pid: browser, profile });
+  await waitFor(() => existsSync(join(profile, "DevToolsActivePort")), { what: "Chrome to start" });
+  return browser;
+}
+
+async function stopChrome(pid: number, profile: string): Promise<void> {
+  if (!alive(pid) || !readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(`--user-data-dir=${profile}`)) return;
+  process.kill(pid, "SIGTERM");
+  await waitFor(() => !alive(pid), { what: "the test browser to exit" });
+}
+
+function movedTo(pid: number): string {
+  const unit = scopeOf(pid);
+  onTestFinished(() => {
+    try {
+      execFileSync("systemctl", ["--user", "stop", unit], { stdio: "ignore", timeout: WAIT_MS });
+    } catch {}
+  });
+  return unit;
+}
 
 /** The shell empties a file it opens with `>` before the command writes (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_07_02). */
 async function written(file: string, what: string): Promise<string> {
@@ -280,12 +317,57 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
       expect(existsSync(join(gateway.home, "gateway.pid"))).toBe(false);
     });
   });
+
+  it("as a systemd service: the next wake after a restart lists a job that moved to a scope of its own, and a stop on purpose ends it", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model });
+    await asService(async ({ unit, systemctl, potsOk }) => {
+      const jobs = [move("moved.pid"), move("bot.pid", "POTS_BOT=other"), move("home.pid", 'POTS_HOME="$PWD/other"')];
+      await potsOk("routine", "add", "move", "--every", "1s", "--run", `[ -e moved ] || { : > moved; ${jobs.join(" ")} }`);
+      await waitFor(() => ["moved.pid", "bot.pid", "home.pid"].every((file) => pids(file).length === 1), { what: "the jobs that move" });
+      const [moved, otherBot, otherHome] = ["moved.pid", "bot.pid", "home.pid"].map((file) => movedTo(pid(file)));
+      expect(moved).not.toMatch(/^pots-/);
+
+      systemctl("restart", unit);
+      gateway.say("dm-alice", "alice", "hello again");
+      await waitFor(() => wakes(model).some((wake) => wake.includes("hello again")), { what: "the wake after the restart" });
+      const listed = wakes(model).find((wake) => wake.includes("hello again"))!;
+      expect(listed).toContain("commands you ran before it stopped had left these running");
+      expect(listed).toMatch(new RegExp(`\\n- ${moved!.replaceAll(".", "\\.")}: 1 process; the oldest: .*node.* -e .*moved\\.pid`));
+      expect(listed).not.toContain(otherBot);
+      expect(listed).not.toContain(otherHome);
+
+      systemctl("stop", unit);
+      await waitFor(() => !alive(pid("moved.pid")) && !alive(pid("bot.pid")), { what: "the moved jobs of this home to stop with the service" });
+      expect(alive(pid("home.pid"))).toBe(true);
+    });
+  });
+
+  it.runIf(existsSync("/usr/bin/google-chrome"))("as a systemd service: lists the Chrome a command started after a restart, and a stop on purpose ends it", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model });
+    await asService(async ({ unit, systemctl, potsOk }) => {
+      await potsOk("routine", "add", "chrome", "--every", "1s", "--run", `[ -e started ] || { : > started; ${chrome("chrome.pid")}; }`);
+      const browser = await startedChrome("chrome.pid");
+      const command = readFileSync(`/proc/${browser}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
+
+      systemctl("restart", unit);
+      gateway.say("dm-alice", "alice", "hello again");
+      await waitFor(() => wakes(model).some((wake) => wake.includes("hello again")), { what: "the wake after the restart" });
+      const listed = wakes(model).find((wake) => wake.includes("hello again"))!;
+      const where = movedTo(browser);
+      expect(listed.split("\n").find((line) => line.startsWith(`- ${where}: `))).toContain(`; the oldest: ${command.slice(0, 60)}`);
+
+      systemctl("stop", unit);
+      await waitFor(() => !alive(browser), { what: "Chrome to stop with the service" });
+    });
+  });
 });
 
 describe.runIf(SCOPES)("what a child leaves running", () => {
   const say = (text: string) => gateway.say("dm-alice", "alice", text);
   const workspace = (file: string) => join(gateway.botDir, "workspace", file);
-  const scope = (file: string) => readFileSync(`/proc/${pid(file)}/cgroup`, "utf8").match(/\/([^/\n]+\.scope)$/m)![1]!;
+  const scope = (file: string) => scopeOf(pid(file));
   const mainTurns = () => agentRequests(model).filter((request) => !isChild(request)).length;
   const messages = (who: string) =>
     agentRequests(model).findLast((request) => who === "main" ? !isChild(request) : isChild(request) && request.messages[0]?.content.includes(`you are child ${who}]`))?.messages ?? [];
@@ -523,27 +605,15 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
   });
 
   it.runIf(existsSync("/usr/bin/google-chrome"))("tells the main agent where Chrome runs after the starter ends and the main agent stops its child", async () => {
-    const chrome =
-      'mkdir -p config cache; DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" XDG_CONFIG_HOME="$PWD/config" XDG_CACHE_HOME="$PWD/cache" nohup google-chrome --headless=new ' +
-      "--disable-gpu --disable-dev-shm-usage --no-sandbox --no-first-run --disable-background-networking " +
-      '--remote-debugging-port=0 --user-data-dir="$PWD/profile" about:blank </dev/null >chrome.log 2>&1 & echo $! > left.pid';
-    try {
-      await startWorker("ended", () => chrome);
-      await waitFor(() => existsSync(workspace("profile/DevToolsActivePort")), { what: "Chrome to start" });
-      say("stop job");
-      await waitFor(() => !!result("main", "Stopped c2"), { what: "task stop to return" });
-      await waitFor(() => !alive(pid("waited.pid")), { what: "the busy bash to stop" });
-      const command = readFileSync(`/proc/${pid("left.pid")}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
-      expect(notes("main")).toHaveLength(1);
-      expect(notes("main")[0]).toContain("[your child c2 ");
-      expect(line("main", scope("left.pid"))).toContain(`; the oldest: ${command.slice(0, 60)}`);
-    } finally {
-      const browser = pid("left.pid");
-      if (browser && alive(browser) && readFileSync(`/proc/${browser}/cmdline`, "utf8").includes(`--user-data-dir=${workspace("profile")}`)) {
-        process.kill(browser, "SIGTERM");
-        await waitFor(() => !alive(browser), { what: "the test browser to exit" });
-      }
-    }
+    await startWorker("ended", () => chrome("left.pid"));
+    const browser = await startedChrome("left.pid");
+    say("stop job");
+    await waitFor(() => !!result("main", "Stopped c2"), { what: "task stop to return" });
+    await waitFor(() => !alive(pid("waited.pid")), { what: "the busy bash to stop" });
+    const command = readFileSync(`/proc/${browser}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
+    expect(notes("main")).toHaveLength(1);
+    expect(notes("main")[0]).toContain("[your child c2 ");
+    expect(line("main", scope("left.pid"))).toContain(`; the oldest: ${command.slice(0, 60)}`);
   });
 });
 

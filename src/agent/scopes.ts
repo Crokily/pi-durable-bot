@@ -181,28 +181,52 @@ export class CommandScopes {
 
   async leftBy(child: string): Promise<LeftScope[]> {
     const units = await activeScopes("*.scope");
-    const left = await Promise.all(
-      units.map(async (scope) => {
-        const command = this.#command(scope);
-        if (!command && scope.unit.startsWith("pots-")) return;
-        const pids = await processes(scope);
-        if (pids.length === 0) return;
-        if (command && scope.description === `Command of Pots bot ${this.#bot}, child ${child}`) return describe(scope, pids, command.started);
-        const owned = await Promise.all(pids.map((pid) => belongsTo(pid, this.support.key, this.#bot, child)));
-        if (owned.includes(true)) return describe(scope, pids, command?.started);
-      }),
-    );
-    return left.filter((scope) => scope !== undefined);
+    const own = `Command of Pots bot ${this.#bot}, child ${child}`;
+    const commands = units.flatMap((scope) => (scope.description === own ? (this.#command(scope) ?? []) : []));
+    return left(commands, await movedScopes(units, this.support.key, (mark) => mark.bot === this.#bot && mark.child === child));
   }
 
   async recover(): Promise<{ stopped: string[]; left: LeftScope[]; looked: boolean }> {
-    const listed = await activeScopes(`${this.prefix}-*.scope`).catch(() => undefined);
-    const scopes = (listed ?? []).map((scope) => this.#command(scope)).filter((scope) => scope !== undefined);
+    const units = await activeScopes("*.scope").catch(() => undefined);
+    const scopes = (units ?? []).flatMap((scope) => this.#command(scope) ?? []);
     const stopped = scopes.filter((scope) => commandStillInScope(scope));
     if (stopped.length > 0) await systemctl(["stop", "--no-block", "--", ...stopped.map((scope) => scope.unit)]).catch(() => {});
-    const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map(async (scope) => describe(scope, await processes(scope), scope.started)));
-    return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0), looked: listed !== undefined };
+    const kept = scopes.filter((scope) => !stopped.includes(scope));
+    const moved = await movedScopes(units ?? [], this.support.key, (mark) => mark.bot === this.#bot);
+    return { stopped: stopped.map((scope) => scope.unit), left: await left(kept, moved), looked: units !== undefined };
   }
+}
+
+async function left(commands: readonly CommandScope[], moved: readonly Moved[]): Promise<LeftScope[]> {
+  const found = await Promise.all([
+    ...commands.map(async (scope) => describe(scope, await processes(scope), scope.started)),
+    ...moved.map(({ scope, pids }) => describe(scope, pids, undefined)),
+  ]);
+  return found.filter((scope) => scope.processes > 0);
+}
+
+interface Mark {
+  readonly bot: string;
+  readonly child?: string;
+}
+
+interface Moved {
+  readonly scope: Scope;
+  readonly pids: number[];
+}
+
+// Chrome moves itself to a scope of its own outside the slice: https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/components/dbus/xdg/systemd.cc
+async function movedScopes(units: readonly Scope[], key: string, mine: (mark: Mark) => boolean): Promise<Moved[]> {
+  const found = await Promise.all(
+    units
+      .filter((scope) => !scope.unit.startsWith("pots-"))
+      .map(async (scope) => {
+        const pids = await processes(scope);
+        const marks = await Promise.all(pids.map((pid) => markOf(pid, key)));
+        return marks.some((mark) => mark !== undefined && mine(mark)) ? { scope, pids } : undefined;
+      }),
+  );
+  return found.filter((scope) => scope !== undefined);
 }
 
 async function activeScopes(pattern: string): Promise<Scope[]> {
@@ -214,12 +238,15 @@ async function activeScopes(pattern: string): Promise<Scope[]> {
   });
 }
 
-async function belongsTo(pid: number, key: string, bot: string, child: string): Promise<boolean> {
+async function markOf(pid: number, key: string): Promise<Mark | undefined> {
   const env = (await readFile(`/proc/${pid}/environ`, "utf8").catch(() => "")).split("\0");
   const value = (name: string) => env.find((item) => item.startsWith(`${name}=`))?.slice(name.length + 1);
+  const bot = value("POTS_BOT");
   const user = value("HOME");
   const home = value("POTS_HOME") ?? (user && join(user, ".pots"));
-  return value("POTS_CHILD") === child && value("POTS_BOT") === bot && !!home && homeKey(home) === key;
+  if (!bot || !home || homeKey(home) !== key) return undefined;
+  const child = value("POTS_CHILD");
+  return child ? { bot, child } : { bot };
 }
 
 function commandStillInScope(scope: CommandScope): boolean {
@@ -303,5 +330,8 @@ export async function stoppingOnPurpose(support: ScopeSupport | undefined): Prom
 }
 
 export async function stopAllScopes(support: ScopeSupport): Promise<void> {
-  await systemctl(["stop", "--no-block", "--", support.slice, `${callUnit(support.key)}*.scope`]).catch(() => {});
+  const moved = await activeScopes("*.scope")
+    .then((units) => movedScopes(units, support.key, () => true))
+    .catch(() => []);
+  await systemctl(["stop", "--no-block", "--", support.slice, `${callUnit(support.key)}*.scope`, ...moved.map(({ scope }) => scope.unit)]).catch(() => {});
 }

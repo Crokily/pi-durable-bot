@@ -14,7 +14,7 @@ description: Take part in a video call (Google Meet) as in a chat - hear, see, s
 
 ## In a call
 
-- A call is a place, such as `meet:#abc-defg-hij/1223-1430`. What people say and type there comes to you as in any place. Each wake says who is in it and what happened there since you last looked, in the order it came: what they said, what you said and where you were cut short, who came and went, what Meet announced. It shows the call as it was when they stopped speaking; `look` takes a new picture. Older pictures leave your context, and their files stay for a day.
+- A call is a place, such as `meet:#abc-defg-hij/1223-1430`. What people say and type there comes to you as in any place. Each wake says who is in it and what happened there since you last looked, in the order it came: what they said, what you said and where you were cut short, who came and went, what Meet announced, what came new on screen. When what someone presents, or someone's camera, shows something new since your last wake, the wake brings its newest picture, once. The rest is in the recording, which the wake names with the time it is written up to. `look` gives the call as it looks now. Older pictures leave your context, also those you read yourself. The files of the call's pictures stay for a day.
 - Only what your judge finds is given to you at once, also while you work, because people there talk to each other most of the time. The rest is in the next wake. Without a judge, your own model is asked, and says itself when it wants to be asked again and at which words at once.
 - Their words are text made from speech. Names and words of another language are often wrong, also your name. With a model of your own (`transcribe`) you have two ears, and each text says what Meet's captions wrote and what your second ear heard. Either can be the right one.
 - `send` to the call is said aloud; `send` to its `/chat` is typed. It comes back at once. What you say waits until the call has been quiet for half a second, and noise counts as sound, too. When that does not come for long you are told, and it waits on: `speak` says it now, `stop` drops it. When you are cut short, you are told where; when your voice makes no sound for the words of a language, you are told which words nobody heard.
@@ -28,9 +28,9 @@ description: Take part in a video call (Google Meet) as in a chat - hear, see, s
 | `speak` | | says what still waits, without a pause of the others |
 | `microphone`, `camera`, `hand` | `{"on": false}` | |
 | `admit` | `{"name": "…"}` | lets in someone who waits, by the whole name when others there have a similar one |
-| `record` | `{"on": false}` | keeps no more sound and picture of this call. You still hear it, and each wake still shows it |
+| `record` | `{"on": false}` | keeps no more sound and picture of this call. You still hear it, and the wakes still bring what is new on screen |
 | `captions` | `{"language": "…"}` | the language you hear |
-| `look` | | the call as it looks now, and the page's buttons |
+| `look` | | the call as it looks now, what the others show as large as it comes, and the page's buttons |
 | `press` | `{"button": "More options"}` | any other button of the page; the answer lists the buttons there are then |
 | `leave` | | |
 | a Chrome DevTools method, such as `Runtime.evaluate` | its own; with `"tab": "shared"` on what you present, for example to scroll it | |

@@ -1,5 +1,7 @@
+import { isAbsolute } from "node:path";
 import { Schema } from "effect";
 import type { Choices } from "./choices.ts";
+import { formatClock } from "./time.ts";
 
 export type Address = string;
 
@@ -183,7 +185,21 @@ export interface Recording {
   readonly of: "sound" | "picture";
   readonly since: number;
   readonly until?: number;
+  readonly upTo?: number;
   readonly path: string;
+}
+
+export interface CallPicture {
+  readonly of?: string;
+  readonly picture: string;
+  readonly moving?: number;
+}
+
+export const CALL_PICTURE = /^(The call right now|New on screen, .*?|On screen now, .*?): (.+?\.jpg)(?: \(.*\))?$/;
+
+export function callPictureLine({ of, picture, moving }: CallPicture, looked = false): string {
+  const notes = [...(isAbsolute(picture) ? [] : ["no file: sound and picture of this call are not kept"]), ...(moving ? [`it still moves, since ${formatClock(moving, undefined, true)}`] : [])];
+  return `${of ? `${looked ? "On screen now" : "New on screen"}, ${of}` : "The call right now"}: ${picture}${notes.length ? ` (${notes.join("; ")})` : ""}`;
 }
 
 export interface Scene {
@@ -192,7 +208,7 @@ export interface Scene {
   readonly sends: string;
   readonly saying?: { readonly text: string; readonly soFar: string };
   readonly waiting?: readonly string[];
-  readonly picture?: string;
+  readonly pictures: readonly CallPicture[];
   readonly noPicture?: string;
   readonly recordings: readonly Recording[];
 }

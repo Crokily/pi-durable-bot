@@ -259,6 +259,23 @@
     for (const [id, { at }] of [...known].sort(([, a], [, b]) => a.at - b.at)) if (at < now && known.size > total) known.delete(id);
     return [...known].filter(([, { name, since }]) => name || now - since > 5_000).map(([id, { name }]) => ({ id, name, me: id === mine }));
   };
+  // What the others show: each presentation, and the camera of each other person, with the video of it. The name of
+  // what someone presents is only in the labels of its buttons.
+  const owner = (tile) => [...tile.querySelectorAll("[aria-label]")].map((e) => /^More options for (.+)$/.exec(e.getAttribute("aria-label"))?.[1]).find(Boolean) ?? "";
+  const parts = () => {
+    const found = new Map();
+    for (const video of document.querySelectorAll("video")) {
+      if (!seen(video) || !video.videoWidth) continue;
+      const nearest = video.closest("[data-participant-id]");
+      let shown = nearest;
+      while (shown && !presentations.has(device(shown.getAttribute("data-participant-id")))) shown = shown.parentElement?.closest("[data-participant-id]");
+      const tile = shown ?? nearest;
+      const id = tile && device(tile.getAttribute("data-participant-id"));
+      if (!id || id === mine || (found.get(id)?.video.videoWidth ?? 0) >= video.videoWidth) continue;
+      found.set(id, { id, kind: shown ? "presentation" : "camera", name: (shown ? "" : known.get(id)?.name) || owner(tile), video });
+    }
+    return [...found.values()];
+  };
   const buttons = () => [
     ...new Set(
       [...document.querySelectorAll("button,[role=menuitem],[role=option],[role=switch]")]
@@ -497,6 +514,7 @@
   window.potsSite = {
     state,
     people,
+    parts,
     title: () => document.title.replace(/^Meet\s*[-–—]\s*/, "").trim(),
     join,
     leave,

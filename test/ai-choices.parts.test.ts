@@ -7,6 +7,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { addLocalModel, aiChoices, literalKey, localProblem, serverModels } from "../src/agent/ai-choices.ts";
+import { piDefaultModel } from "../src/agent/models.ts";
 import { usable } from "../src/cli/ai.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
@@ -62,6 +63,20 @@ describe("the AIs pi can use", () => {
     for (const listed of await Promise.all([Effect.runPromise(usable(models)), Effect.runPromise(usable(models))])) {
       expect(listed.models.filter((ref) => ref.startsWith("fake-key/"))).toEqual(["fake-key/fake-key-large", "fake-key/fake-key-small"]);
     }
+  });
+});
+
+describe("the model Pots recommends", () => {
+  it.each([
+    ["a Claude login", "anthropic", "Claude Opus 5.6"],
+    ["a DeepSeek key", "deepseek", "DeepSeek V4.1 Flash"],
+    ["a Z.AI key", "zai", "GLM-5.4"],
+    ["a Zhipu key from China", "zai-coding-cn", "GLM-5.4"],
+  ])("for %s (%s) is %s, which takes images", async (_, provider, name) => {
+    const dir = temp();
+    const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
+    const model = models.getModel(provider, (await piDefaultModel(provider))!);
+    expect({ name: model?.name, input: model?.input }).toEqual({ name, input: expect.arrayContaining(["image"]) });
   });
 });
 

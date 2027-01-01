@@ -252,9 +252,20 @@ export async function requireModel<T extends AnyModel>(
   return refreshed;
 }
 
+/**
+ * pi has both models of each pair, and its default is still the older one: https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/src/core/model-resolver.ts#L20-L40
+ * The newer one costs no more. DeepSeek V4 Pro and GLM-5.3 take no images: https://api-docs.deepseek.com/quick_start/pricing, https://docs.z.ai/guides/llm/glm-5.3
+ */
+const NEWER: Readonly<Record<string, string>> = {
+  "claude-opus-5-5": "claude-opus-5-6",
+  "deepseek-v4-pro": "deepseek-flash",
+  "glm-5.3": "glm-5.4",
+};
+
 export async function piDefaultModel(providerId: string): Promise<string | undefined> {
   const { defaultModelPerProvider } = (await import(piModule("./core/model-resolver.js"))) as { defaultModelPerProvider: Record<string, string> };
-  return defaultModelPerProvider[providerId];
+  const id = defaultModelPerProvider[providerId];
+  return id && (NEWER[id] ?? id);
 }
 
 export async function piDeviceId(): Promise<string> {

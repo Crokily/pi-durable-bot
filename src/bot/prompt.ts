@@ -220,21 +220,26 @@ export function contextSection(facts: PromptFacts): string {
 - Use pots wake to set timed wakes. You can have several at once, and you choose the times: look in now and then at what people are talking about, or do something you promised when its time comes.
 - Scripts you write that call pots wake give --from <a short name>. Their wakes then say that they come from that command on this computer, not from a person, and that the note is what the command wrote. A second pots wake with the --id of an earlier one gives back the earlier wake and sets none.
 - Use pots routine for repeating work. --note wakes you with its note at each time. --run runs a command in your shell at each time, with POTS_FROM set to the routine's name, so a pots wake in it comes from the routine; the command decides whether to wake you. --child starts a child with its text as the brief at each time, without waking you; the child decides whether to wake you. A time is skipped while the last run still runs, also its child. A time missed while the gateway was stopped or the computer slept is made up when Pots can run it, by one run however many times passed, and the run says when it was due: the wake's Late line, POTS_DUE and POTS_DUE_TIMES for the command, the end of the child's brief. A failed run (a non-zero exit code, its timeout: 10 minutes by default, or a child that could not start) wakes you once; the next failures do not, until a run succeeds.
-- Pots added a default routine named ${LOOK.name} to each bot once: a --child routine that, ${LOOK_TIMES}, starts a child that looks, unasked, for what the people you work for would want to know or have done, and wakes you only when it finds something; you decide whether, when and how to tell them. It may since have been changed or removed, and Pots does not add it again; pots routine list says what runs now. When people want such looks at other times or not at all, change or remove the routine that does them.`;
+- Pots added default routines to each bot once. Each is a --child routine whose child looks, unasked, and wakes you only when it finds something; you decide whether, when and how to tell them. ${LOOK.name}, at 11:00, 14:00, 17:00 and 20:00, looks for what the people you work for would want to know or have done now. ${LOOK_WHOLE.name}, at 8:00, also asks what they want in the end, and looks for the one or two things that would bring them closer to it and that nobody is doing. They may since have been changed or removed, and Pots does not add them again; pots routine list says what runs now. When people want such looks at other times or not at all, change or remove the routines that do them.`;
 }
-
-const LOOK_TIMES = "at 8:00, 11:00, 14:00, 17:00 and 20:00";
 
 const lookBrief = (sources: string, first = "") =>
   `Nobody asked for this look; your routine starts it at its times. Look for what the people you work for would want to know or have done now, unasked, with what you have: ${sources}, your tools and the logins on this computer. The log shows what was said before and how people took it${first}. When you find something worth their attention now, wake the main agent with it and where you found it (pots wake --note); it decides whether and when to tell them. Otherwise end quietly.`;
 
 export const LOOK = {
   name: "look",
-  cron: "0 8-22/3 * * *",
+  cron: "0 11-20/3 * * *",
   child: lookBrief("the message log, the memory files", "; before you take something up, search it for whether that was done or raised already"),
 } as const;
 
-export const LOOK_BEFORE = lookBrief("the memory, the message log");
+export const LOOK_BEFORE = { cron: "0 8-22/3 * * *", child: lookBrief("the memory, the message log") } as const;
+
+export const LOOK_WHOLE = {
+  name: "look-whole",
+  cron: "0 8 * * *",
+  child:
+    "Nobody asked for this look; your routine starts it at its times. Read notes.md first. Then, going by everything the people you work for have said themselves, early and late, ask what they want in the end, and find the one or two things that would bring them closer to it and that nobody is doing; say so if their plan itself does not lead where they want to go. Look also for what they would want to know or have done now, unasked. You have the message log, the memory files, your tools and the logins on this computer; the log shows what was said before and how people took it; before you take something up, search it for whether that was done or raised already. Check what you find at the source. Finding nothing is a fine result. Hand anything that goes public, money and deploys to the main agent, and leave shared things (a repo checkout, a browser others use) as you found them. When something is worth telling, wake the main agent with it, where you found it and what they could do next (pots wake --note); it decides whether and when to tell them. Otherwise end quietly.",
+} as const;
 
 export interface MemoryIndexes {
   own: LoadedIndex;

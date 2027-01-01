@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { botPaths } from "../src/bot/definition.ts";
-import { LOOK } from "../src/bot/prompt.ts";
+import { LOOK, LOOK_BEFORE, LOOK_WHOLE } from "../src/bot/prompt.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
 let model: FakeModel;
@@ -345,27 +345,31 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(lastPrompt()).not.toContain("the first index");
   });
 
-  it("adds the look routine at the first start, and not again once it was removed", async () => {
+  it("adds the look routines at the first start, and not again once they were removed", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model, look: true, settings: { fallbackWakeMinutes: 45 } });
     await gateway.start();
     const list = async () => (await gateway.run(["routine", "list"])).stdout;
-    const look = await list();
-    expect(look).toContain(`- look: cron "0 8-22/3 * * *", starts a child with the brief ${JSON.stringify(LOOK.child)}`);
-    expect(look).toMatch(/next: \d{4}-\d{2}-\d{2} (08|11|14|17|20):00:00 /);
+    const looks = await list();
+    expect(looks).toContain(`- look: cron "0 11-20/3 * * *", starts a child with the brief ${JSON.stringify(LOOK.child)}`);
+    expect(looks).toMatch(/- look: [^\n]*\n {2}next: \d{4}-\d{2}-\d{2} (11|14|17|20):00:00 /);
+    expect(looks).toContain(`- look-whole: cron "0 8 * * *", starts a child with the brief ${JSON.stringify(LOOK_WHOLE.child)}`);
+    expect(looks).toMatch(/- look-whole: [^\n]*\n {2}next: \d{4}-\d{2}-\d{2} 08:00:00 /);
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    expect(lastPrompt()).toContain("Pots added a default routine named look to each bot once");
+    expect(lastPrompt()).toContain("Pots added default routines to each bot once.");
+    expect(lastPrompt()).toContain("look, at 11:00, 14:00, 17:00 and 20:00, looks for what the people you work for would want to know or have done now. look-whole, at 8:00,");
     expect(lastPrompt()).not.toContain("fallback check-in");
     expect(existsSync(join(gateway.botDir, "bot.json.error"))).toBe(false);
 
     expect((await gateway.run(["routine", "remove", "look"])).stdout).toBe("Removed routine look.\n");
+    expect((await gateway.run(["routine", "remove", "look-whole"])).stdout).toBe("Removed routine look-whole.\n");
     await gateway.stop();
     await gateway.start();
     expect(await list()).toBe("No routines added.\n");
     gateway.say("general", "alice", `@${ME} still there?`);
     await waitFor(() => gateway.sent().length === 2, { what: "the reply after the restart" });
-    expect(lastPrompt()).toContain("It may since have been changed or removed, and Pots does not add it again; pots routine list says what runs now.");
+    expect(lastPrompt()).toContain("They may since have been changed or removed, and Pots does not add them again; pots routine list says what runs now.");
     expect(lastPrompt()).not.toMatch(/Your routine look starts/);
   });
 
@@ -374,10 +378,11 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     gateway = new TestGateway({ model, look: true });
     await gateway.start();
     expect((await gateway.run(["routine", "remove", "look"])).status).toBe(0);
+    expect((await gateway.run(["routine", "remove", "look-whole"])).status).toBe(0);
     expect((await gateway.run(["routine", "add", "look", "--every", "1d", "--note", "look at the build"])).status).toBe(0);
     await gateway.stop();
     const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"));
-    db.exec("DELETE FROM bot_state WHERE key = 'look_added'");
+    db.exec("DELETE FROM bot_state WHERE key IN ('look_added', 'look_whole_added')");
     db.close();
     await gateway.start();
     const listed = (await gateway.run(["routine", "list"])).stdout;
@@ -387,6 +392,48 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     expect(lastPrompt()).toContain("pots routine list says what runs now");
     expect(lastPrompt()).not.toMatch(/Your routine look starts/);
+  });
+
+  it("moves a look nobody changed to its new times at the upgrade and adds look-whole, and leaves a look that was changed or removed", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, look: true });
+    await gateway.start();
+    await gateway.stop();
+    const file = join(gateway.botDir, "bot.sqlite");
+    const before = (change: string) => {
+      const db = new DatabaseSync(file);
+      db.exec("DELETE FROM bot_routines WHERE name = 'look-whole'; DELETE FROM bot_state WHERE key = 'look_whole_added'");
+      db.prepare("UPDATE bot_routines SET cron = ?, child = ?, model = NULL WHERE name = 'look'").run(LOOK_BEFORE.cron, LOOK_BEFORE.child);
+      db.exec(change);
+      db.close();
+    };
+    const routines = () => gateway.query<{ name: string; cron: string | null; child: string | null }>("SELECT name, cron, child FROM bot_routines ORDER BY name");
+    const look = { name: "look", cron: "0 11-20/3 * * *", child: LOOK.child };
+    const lookWhole = { name: "look-whole", cron: "0 8 * * *", child: LOOK_WHOLE.child };
+
+    before("");
+    await gateway.start();
+    expect(routines()).toEqual([look, lookWhole]);
+    await gateway.stop();
+
+    before("UPDATE bot_routines SET cron = '0 9 * * *' WHERE name = 'look'");
+    await gateway.start();
+    expect(routines()).toEqual([{ ...look, cron: "0 9 * * *" }]);
+    await gateway.stop();
+
+    before("UPDATE bot_routines SET model = 'fake/coworker' WHERE name = 'look'");
+    await gateway.start();
+    expect(routines()).toEqual([{ ...look, cron: LOOK_BEFORE.cron }]);
+    await gateway.stop();
+
+    before("INSERT INTO bot_routines (name, every_ms, cron, note, run, child, model, thinking, timeout_ms, created_at, next_at) VALUES ('look-whole', 86400000, NULL, 'my own', NULL, NULL, NULL, NULL, 600000, 0, 4102444800000)");
+    await gateway.start();
+    expect(routines()).toEqual([look, { name: "look-whole", cron: null, child: null }]);
+    await gateway.stop();
+
+    before("DELETE FROM bot_routines WHERE name = 'look'");
+    await gateway.start();
+    expect(routines()).toEqual([]);
   });
 
   it("gives a look that still has its first text the new one at the upgrade, at the times it has now, and leaves one that was changed", async () => {

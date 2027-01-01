@@ -67,6 +67,7 @@ import {
   isIdleCacheWake,
   LOOK,
   LOOK_BEFORE,
+  LOOK_WHOLE,
   logSection,
   memorySection,
   type ModelNotes,
@@ -505,11 +506,18 @@ export class Bot implements WakeTarget {
       print,
     });
     const timers = gateway.timers;
-    if (!(await sql.get("SELECT 1 AS x FROM bot_state WHERE key = 'look_added'"))) {
-      if (!(await timers.routines()).routines.some((routine) => routine.name === LOOK.name)) await timers.addRoutine(LOOK);
-      await sql.run("INSERT INTO bot_state (key, value) VALUES ('look_added', ?)", VERSION);
+    await sql.run("UPDATE bot_routines SET child = ? WHERE name = ? AND child = ?", LOOK.child, LOOK.name, LOOK_BEFORE.child);
+    if (!(await sql.get("SELECT 1 AS x FROM bot_state WHERE key = 'look_whole_added'"))) {
+      const first = !(await sql.get("SELECT 1 AS x FROM bot_state WHERE key = 'look_added'"));
+      const { routines } = await timers.routines();
+      const look = routines.find((routine) => routine.name === LOOK.name);
+      const untouched = look?.cron === LOOK_BEFORE.cron && look.child === LOOK.child && look.model === null && look.thinking === null;
+      if ((first && !look) || untouched) {
+        await timers.addRoutine(LOOK);
+        if (!routines.some((routine) => routine.name === LOOK_WHOLE.name)) await timers.addRoutine(LOOK_WHOLE);
+      }
+      await sql.run("INSERT OR IGNORE INTO bot_state (key, value) VALUES ('look_added', ?), ('look_whole_added', ?)", VERSION, VERSION);
     }
-    await sql.run("UPDATE bot_routines SET child = ? WHERE name = ? AND child = ?", LOOK.child, LOOK.name, LOOK_BEFORE);
     await beginTidies(sql, Date.now());
     const statusOf: { read?: () => Promise<RawStatus> } = {};
     const pages = await BotPages.open({

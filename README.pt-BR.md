@@ -170,7 +170,7 @@ Mais em [docs/pages.md](docs/pages.md): como ver a tela no celular, a página de
 
 Se promete voltar, ele volta. Um acionamento agendado (`pots wake`) chama o bot uma vez, no horário que ele escolher. Uma **rotina** (`pots routine`) se repete: por exemplo, a cada 30 minutos ou segundo uma expressão cron, no fuso horário do computador. Ambos ficam no mesmo banco de dados que o resto e sobrevivem a reinicializações. O bot também pode adicionar tarefas normais do cron na máquina.
 
-Mais em [docs/schedule.md](docs/schedule.md): o comando `pots routine`, execuções que falham e `look`, a rotina que cada bot recebe na primeira inicialização.
+Mais em [docs/schedule.md](docs/schedule.md): o comando `pots routine`, execuções que falham e `look` e `look-whole`, as rotinas que cada bot recebe na primeira inicialização.
 
 ### 📓 Memória própria
 

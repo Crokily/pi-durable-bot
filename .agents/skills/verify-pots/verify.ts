@@ -218,7 +218,7 @@ function makeBot(run: Run, bot: string, flags: Flags): void {
   // A channel "test" of your own replaces it: two bots on one platform folder hear each other.
   const channels = [...(more.some((channel) => channel.id === "test") ? [] : [{ id: "test", type: "test", dir: ownPlatform(run, bot), me: "bot" }]), ...more];
   if (!flags.has("look")) {
-    // Pots adds its look routine at a bot's first start; without --look the bot starts as one that has it already.
+    // Pots adds its look routines at a bot's first start; without --look the bot starts as one that has them already.
     const db = new DatabaseSync(join(botDir(run, bot), "bot.sqlite"));
     db.exec("CREATE TABLE bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO bot_state VALUES ('look_added', 'verify')");
     db.close();

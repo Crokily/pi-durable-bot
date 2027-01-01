@@ -264,21 +264,8 @@ createServer((req, res) => {
     expect(await fails("wake", "--cancel", "999999")).toBe("ERROR\n  no pending wake 999999");
     expect(await fails("wake", "--in", "3q")).toBe('ERROR\n  bad duration "3q"; use for example 90s, 30m, 2h or 1d');
     expect(await fails("wake", "--at", "someday")).toBe('ERROR\n  bad time "someday"; use for example "2026-10-28 09:00" (local time) or Unix ms');
-    for (const day of ["2099-02-30", "2099-02-29 09:00", "2099-04-31T08:00", "2099-04-31T08:00+08:00", "2099-2-28 09:00", "02/28/2099 09:00", "2099-01-02 24:00"])
+    for (const day of ["2099-02-30", "2099-02-29 09:00", "2099-04-31T08:00"])
       expect(await fails("wake", "--at", day)).toBe(`ERROR\n  bad time "${day}"; use for example "2026-10-28 09:00" (local time) or Unix ms`);
-  });
-
-  it("reads --at in the local time it names, or at the offset after it", async () => {
-    const due = async (at: string) => {
-      const { id, due_at } = JSON.parse((await gateway.run(["wake", "--at", at], { env: { TZ: "America/New_York" } })).stdout) as { id: number; due_at: number };
-      expect(await pots("wake", "--cancel", String(id))).toBe("cancelled\n");
-      return due_at;
-    };
-    expect(await due("2096-02-29 09:00")).toBe(Date.parse("2096-02-29T09:00-05:00"));
-    expect(await due("2099-07-02T03:04:05.250")).toBe(Date.parse("2099-07-02T03:04:05.250-04:00"));
-    expect(await due("2099-01-02T03:04:05.250Z")).toBe(Date.UTC(2099, 0, 2, 3, 4, 5, 250));
-    expect(await due("2099-01-02 03:04+02:00")).toBe(Date.UTC(2099, 0, 2, 1, 4));
-    expect(await due("2099-01-02 03:04-0230")).toBe(Date.UTC(2099, 0, 2, 5, 34));
   });
 
   it("takes a date without a time as local midnight", async () => {

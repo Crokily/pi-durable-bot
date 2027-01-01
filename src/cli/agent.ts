@@ -239,29 +239,17 @@ function duration(text: string) {
   return Effect.succeed(Number(match[1]) * { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "s" | "m" | "h" | "d"]);
 }
 
-const AT = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
-
-function atTime(text: string): number {
-  const at = AT.exec(text);
-  if (!at) return Number.NaN;
-  const [year, month, day, hour, minute, second] = at.slice(1, 7).map((part) => Number(part ?? 0)) as [number, number, number, number, number, number];
-  const [ms, zone] = [Number((at[7] ?? "").padEnd(3, "0").slice(0, 3)), at[8]];
-  const date = new Date(0);
-  if (zone === undefined) {
-    date.setFullYear(year, month - 1, day);
-    date.setHours(hour, minute, second, ms);
-  } else {
-    date.setUTCFullYear(year, month - 1, day);
-    date.setUTCHours(hour, minute, second, ms);
-  }
-  const named = zone === undefined ? [date.getFullYear(), date.getMonth(), date.getDate()] : [date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()];
-  if (named[0] !== year || named[1] !== month - 1 || named[2] !== day || hour > 23 || minute > 59 || second > 59) return Number.NaN;
-  const offset = zone === undefined || zone === "Z" ? 0 : (zone.startsWith("-") ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2))) * 60_000;
-  return date.getTime() - offset;
+function onCalendar(text: string): boolean {
+  const day = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (!day) return true;
+  const [year, month, date] = [Number(day[1]), Number(day[2]), Number(day[3])];
+  const real = new Date(Date.UTC(year, month - 1, date));
+  return real.getUTCMonth() === month - 1 && real.getUTCDate() === date;
 }
 
 function time(text: string) {
-  const value = /^\d{12,}$/.test(text) ? Number(text) : atTime(text.trim());
+  const local = text.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T").replace(/^\d{4}-\d{2}-\d{2}$/, "$&T00:00");
+  const value = /^\d{12,}$/.test(text) ? Number(text) : onCalendar(local) ? Date.parse(local) : Number.NaN;
   if (!Number.isFinite(value)) return Effect.fail(userError(`bad time ${JSON.stringify(text)}; use for example "2026-10-28 09:00" (local time) or Unix ms`));
   return Effect.succeed(value);
 }

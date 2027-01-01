@@ -239,8 +239,17 @@ function duration(text: string) {
   return Effect.succeed(Number(match[1]) * { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "s" | "m" | "h" | "d"]);
 }
 
+function onCalendar(text: string): boolean {
+  const day = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (!day) return true;
+  const [year, month, date] = [Number(day[1]), Number(day[2]), Number(day[3])];
+  const real = new Date(Date.UTC(year, month - 1, date));
+  return real.getUTCMonth() === month - 1 && real.getUTCDate() === date;
+}
+
 function time(text: string) {
-  const value = /^\d{12,}$/.test(text) ? Number(text) : Date.parse(text.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T").replace(/^\d{4}-\d{2}-\d{2}$/, "$&T00:00"));
+  const local = text.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T").replace(/^\d{4}-\d{2}-\d{2}$/, "$&T00:00");
+  const value = /^\d{12,}$/.test(text) ? Number(text) : onCalendar(local) ? Date.parse(local) : Number.NaN;
   if (!Number.isFinite(value)) return Effect.fail(userError(`bad time ${JSON.stringify(text)}; use for example "2026-10-28 09:00" (local time) or Unix ms`));
   return Effect.succeed(value);
 }

@@ -264,6 +264,8 @@ createServer((req, res) => {
     expect(await fails("wake", "--cancel", "999999")).toBe("ERROR\n  no pending wake 999999");
     expect(await fails("wake", "--in", "3q")).toBe('ERROR\n  bad duration "3q"; use for example 90s, 30m, 2h or 1d');
     expect(await fails("wake", "--at", "someday")).toBe('ERROR\n  bad time "someday"; use for example "2026-10-28 09:00" (local time) or Unix ms');
+    for (const day of ["2099-02-30", "2099-02-29 09:00", "2099-04-31T08:00"])
+      expect(await fails("wake", "--at", day)).toBe(`ERROR\n  bad time "${day}"; use for example "2026-10-28 09:00" (local time) or Unix ms`);
   });
 
   it("takes a date without a time as local midnight", async () => {

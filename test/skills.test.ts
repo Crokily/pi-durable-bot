@@ -319,6 +319,14 @@ describe("the prompt", () => {
     expect(workSection(facts)).toContain("When you need them, ask once, first in your message, and go on with the rest.");
   });
 
+  it("names the repository of the Pots that runs, and lets the bot fix Pots itself and send the fix after its person agrees", () => {
+    const { repository } = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { repository: { url: string } };
+    const work = workSection(facts);
+    expect(work).toContain(`- Pots is open source (${repository.url.replace(/^git\+/, "").replace(/\.git$/, "")}). When something goes wrong and the cause is in Pots itself`);
+    expect(work).toContain("Then ask the person who runs Pots here whether to send the fix to Pots as a pull request");
+    expect(work).toContain("Send it only after they agree.");
+  });
+
   it("says how to run a command as administrator: sudo, or on Windows pots admin, and that programs there can be in the user's folder", () => {
     expect(workSection(facts)).toContain("sudo -n true tells you whether sudo works without a password");
     expect(workSection(facts)).not.toContain("pots admin");

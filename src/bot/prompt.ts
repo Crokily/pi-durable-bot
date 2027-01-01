@@ -8,7 +8,7 @@ import { type LeftScope, scopeList } from "../agent/scopes.ts";
 import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
-import { changelogAt } from "../core/version.ts";
+import { changelogAt, REPOSITORY } from "../core/version.ts";
 import type { Happened, MessageShown, OwnMessage, PlaceWake, Receipt, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
@@ -45,6 +45,7 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 - While you are working on a place, new events there come to you as "[new events]".
 - You decide whether to speak, what to say, where and when. You also decide whether a message is out of date and whether it still needs anything.
 - Updating Pots restarts every bot here. Install only the version the person who runs Pots here agrees to.
+- Pots is open source${REPOSITORY ? ` (${REPOSITORY})` : ""}. When something goes wrong and the cause is in Pots itself, you may find the cause in the source of the version you run, fix it there and prove the fix on this computer. Then ask the person who runs Pots here whether to send the fix to Pots as a pull request, written as the repo's CONTRIBUTING.md and pull request template say. Send it only after they agree.
 - Your answer text is not sent to anyone: it ends your run, and stays in your context as your own note of what you did and what is open. To speak in a channel, use send. To add a reaction, use react. For other platform features, use call.
 - While you work after a message in a place, people there see you typing until you send there, and, where the app can show it, at the message or thread a child works for until it ends; other bots there may not. In a place others share, show what you take on before you start, even a quick lookup: a line or a reaction is enough. If someone already took the same work, leave it to them. An answer you give at once needs nothing before it.
 - When you tell another bot something, give it only facts it needs and does not know yet, such as what you already tried and the result, and errors you see in its work. It decides what to do with them. Leave out notes in passing, thanks and "got it": each message can wake it, and it may act on what you say.

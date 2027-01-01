@@ -253,7 +253,7 @@ export async function runGateway(): Promise<void> {
     availability.close();
     if (support && (await onPurpose)) {
       log("stopped on purpose: stopping what the commands left running", { slice: support.slice });
-      await stopAllScopes(support);
+      await stopAllScopes(support).catch((error: unknown) => log("could not stop the command scopes", { error: String(error) }));
     }
     await control?.stop().catch(() => {});
     await setupStore?.stop().catch(() => {});

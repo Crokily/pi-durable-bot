@@ -257,10 +257,10 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     expect(wakes(model).at(-1)).not.toContain("left these running");
   });
 
-  it("after a crash while Pots waited, still lists a moved job when the original command scope is gone", async () => {
+  it("after a crash, stops a waited command on a pty and still lists the job that moved out of its scope", async () => {
     await setUp();
     const moved = `app-crash-${key()}.scope`;
-    const launch = `${move} --unit=${moved} -- env -i ${stay("moved.pid")} >/dev/null 2>&1 & ${stay("waiting.pid")}`;
+    const launch = `${move} --unit=${moved} -- env -i ${stay("moved.pid")} >/dev/null 2>&1 & script -qec 'echo $$ > waiting.pid; exec sleep 120' /dev/null`;
     try {
       await gateway.command("routine", "add", "move", "--every", "1s", "--run", `[ -e moved.pid ] || { ${launch}; }`);
       await waitFor(() => !!pid("moved.pid") && !!pid("waiting.pid"), { what: "the moved job and its command" });
@@ -379,23 +379,45 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     }
   });
 
-  it.runIf(existsSync("/usr/bin/tmux"))("leaves a person's session alone on a tmux server the bot started", async () => {
+  it("stops a moved job in another process group when the service stops while waiting on the shell", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model });
+    const moved = `app-wait-${key()}.scope`;
+    await asService(async ({ systemctl, unit }) => {
+      try {
+        await written("left.pid", "the job in its own process group");
+        const job = pid("left.pid");
+        expect(scopeOf(job)).toBe(moved);
+        systemctl("stop", unit);
+        await waitFor(() => !alive(job), { what: "the moved job to stop with the service" });
+      } finally {
+        if (pid("left.pid") && alive(pid("left.pid"))) systemctl("stop", moved);
+      }
+    }, `set -m; ${move} --unit=${moved} -- env -i ${stay("left.pid")} >/dev/null 2>&1 & wait`);
+  });
+
+  it.runIf(existsSync("/usr/bin/tmux"))("lists a bot's tmux server and moved job without listing a person's session on that server", async () => {
     model = await startFakeModel(script);
     gateway = new TestGateway({ model });
     const socket = join(gateway.home, "tmux.sock");
     const tmux = (...args: string[]) => execFileSync("tmux", ["-S", socket, ...args], { encoding: "utf8", timeout: WAIT_MS });
+    const moved = `app-tmux-${key()}.scope`;
     try {
       await asService(async (service) => {
         await written("ready", "the bot's tmux server");
-        const pane = Number(tmux("new-session", "-d", "-s", "person", "-P", "-F", "#{pane_pid}", "sleep 120"));
+        await written("left.pid", "the moved job");
+        const server = Number(tmux("display-message", "-p", "#{pid}"));
+        const pane = Number(tmux("new-session", "-d", "-s", "person", "-P", "-F", "#{pane_pid}", "sleep 123"));
         const wake = await restartWake(service);
-        expect(wake).not.toContain(scopeOf(pane));
+        expect(wake).toContain(`- ${scopeOf(server)}: `);
+        expect(wake).toContain(`- ${moved}: `);
+        if (scopeOf(pane) !== scopeOf(server)) expect(wake).not.toContain(scopeOf(pane));
+        expect(wake).not.toContain("sleep 123");
         service.systemctl("stop", service.unit);
-        await pause(500);
-        expect(alive(pane)).toBe(true);
-        expect(tmux("list-sessions", "-F", "#{session_name}")).toContain("person");
-      }, `tmux -f /dev/null -S "${socket}" new-session -d -s bot 'sleep 120' && echo yes >ready`);
+        await waitFor(() => !alive(server) && !alive(pid("left.pid")), { what: "the bot's tmux server and moved job to stop" });
+      }, `tmux -f /dev/null -S "${socket}" new-session -d -s bot 'sleep 120' && echo yes >ready; ${move} --unit=${moved} -- env -i ${stay("left.pid")} >/dev/null 2>&1 & echo left`);
     } finally {
+      if (pid("left.pid") && alive(pid("left.pid"))) execFileSync("systemctl", ["--user", "stop", moved], { timeout: WAIT_MS });
       try {
         tmux("kill-server");
       } catch {}
@@ -584,7 +606,7 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
 
   it("counts every process of the scope a job moved to, and names its oldest, which no longer shows the child in its environment", async () => {
     const job = ["cat > job.sh <<'EOF'", "sleep 0.3", "sleep 60 &", `exec env -i ${stay("left.pid")}`, "EOF"];
-    await startWorker("main", () => [...job, `systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- bash job.sh >/dev/null 2>&1 &`].join("\n"));
+    await startWorker("main", () => [...job, `setsid systemd-run --user --scope --quiet --collect --slice=${gateway.slice} -- bash job.sh >/dev/null 2>&1 &`].join("\n"));
     finish();
     await ended("c1");
     await nextWake();

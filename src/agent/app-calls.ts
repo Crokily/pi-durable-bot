@@ -86,7 +86,11 @@ function valueOf(tool: string, answer: NestedToolExecutionResult): JsonValue {
   if (!answer.isError || (answer.structured && value !== undefined)) return value ?? null;
   const errors = answer.diagnostics.filter((each) => each.severity === "error");
   const error = new Error((typeof value === "string" && value) || errors.map((each) => each.message).join("\n") || `${tool} failed`);
-  throw errors.some((each) => BEFORE_THE_TOOL.has(each.code ?? "")) ? Object.assign(error, { controlCode: NOT_MADE }) : error;
+  throw errors.some((each) => BEFORE_THE_TOOL.has(each.code ?? "")) ? new NotMade(error.message) : error;
+}
+
+export class NotMade extends Error {
+  readonly controlCode = NOT_MADE;
 }
 
 export const notMade = (message: string) => ({ isError: true, diagnostics: [{ severity: "error" as const, code: NOT_MADE, message }] });

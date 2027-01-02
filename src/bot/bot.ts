@@ -10,6 +10,7 @@ import type { JsonObject, PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase, type StandIn, type Told } from "../agent/agent.ts";
+import { NotMade } from "../agent/app-calls.ts";
 import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId, THINKING_LEVELS } from "../agent/children.ts";
@@ -1694,8 +1695,9 @@ export class Bot implements WakeTarget {
       "GET /tools": async () => ({ tools: await this.#agent.tools() }),
       "POST /tools/call": async (body: Record<string, unknown>) => {
         const args = body.arguments ?? {};
-        if (typeof args !== "object" || Array.isArray(args)) throw new Error('"arguments" must be an object');
-        return this.#agent.callTool(randomUUID(), text(body.name, "name"), args as JsonObject);
+        if (typeof args !== "object" || Array.isArray(args)) throw new NotMade('"arguments" must be an object');
+        if (typeof body.name !== "string") throw new NotMade('"name" is required');
+        return this.#agent.callTool(randomUUID(), body.name, args as JsonObject);
       },
       "GET /children": async () => {
         const children = await this.#agent.childrenNow();

@@ -1,7 +1,9 @@
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request as httpRequest, type RequestOptions, type Server } from "node:http";
+import type { AddressInfo, LookupFunction } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { notConnected } from "../src/core/not-connected.ts";
 import { download, either, request, within } from "../src/core/request.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const servers: Server[] = [];
 afterEach(() => {
@@ -46,6 +48,27 @@ describe("a request to a chat app", () => {
       () => request("http://localhost", { signal: AbortSignal.any([never]) }),
     ];
     expect(unlimited).toHaveLength(4);
+  });
+});
+
+describe("a request whose connection did not open", () => {
+  const failure = (options: RequestOptions) =>
+    new Promise<unknown>((resolve) => httpRequest({ method: "POST", ...options }, () => resolve("answered")).on("error", resolve).end("hello"));
+
+  it("is known as one with fetch, with node:http and when every address of the host refuses, and a request that left is not", async () => {
+    const closed = new URL(await host(() => {}));
+    for (const server of servers.splice(0)) await new Promise((resolve) => server.close(resolve));
+    const port = Number(closed.port);
+    expect(notConnected(await request(closed, { signal: within(WAIT_MS) }).catch((error: unknown) => error))).toBe(true);
+    expect(notConnected(await failure({ host: "127.0.0.1", port }))).toBe(true);
+    const lookup: LookupFunction = (_host, _options, callback) => (callback as (error: null, addresses: { address: string; family: number }[]) => void)(null, [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }]);
+    const everyAddress = await failure({ host: "slack.test", port, lookup });
+    expect(everyAddress).toBeInstanceOf(AggregateError);
+    expect(notConnected(everyAddress)).toBe(true);
+    const reset = new URL(await host((asked) => asked.socket.resetAndDestroy()));
+    const left = await failure({ host: reset.hostname, port: Number(reset.port) });
+    expect(left).toMatchObject({ code: "ECONNRESET" });
+    expect(notConnected(left)).toBe(false);
   });
 });
 

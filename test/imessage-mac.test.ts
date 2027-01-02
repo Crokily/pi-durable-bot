@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createChannel, validateChannel } from "../src/channels/imessage/index.ts";
 import { plainText } from "../src/channels/imessage/text.ts";
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, NotSent, Unclear } from "../src/core/channel.ts";
 import { ALICE, DM, fakeImsg, GROUP } from "./support/imsg.ts";
 import { WAIT_MS } from "./support/limits.ts";
+import { fakePhoton, KEY, PROJECT, received } from "./support/photon.ts";
 import { runGateway } from "./support/running.ts";
 
 let dir: string;
@@ -254,6 +255,42 @@ describe.skipIf(process.platform === "win32")("iMessage channel on the person's 
     expect(imsg.of("send")).toEqual([{ chat_guid: DM, file: "/tmp/a.pdf" }]);
     await expect(channel.call("watch.subscribe", {})).rejects.toThrow("watch.subscribe is the channel's own");
     await expect(channel.react(`${place}/GUID-1`, "👍", false)).rejects.toThrow("cannot set a Tapback");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("iMessage that moves between Photon and the Mac under one ID", () => {
+  it("connects each way, and goes on where each way was", async () => {
+    const photon = await fakePhoton();
+    onTestFinished(() => photon.close());
+    writeFileSync(join(dir, "photon.env"), `PHOTON_API_KEY=${KEY}\n`);
+    const viaPhoton = () => createChannel({ id: "imessage", type: "imessage", photon: { project: PROJECT }, secrets: join(dir, "photon.env") }, { botDir: dir, botName: "Pots", log: () => {} }, photon.url);
+    channel = viaPhoton();
+    await channel.start(sink());
+    const cursor = photon.push(received("on Photon"));
+    await vi.waitFor(() => expect(state().cursor).toBe(cursor));
+    const onPhoton = state();
+    await channel.stop();
+
+    imsg.add("before the move");
+    channel = make();
+    const mac = sink();
+    await channel.start(mac);
+    imsg.add("on the Mac");
+    expect(await heard(mac, 1)).toMatchObject([{ text: "on the Mac" }]);
+    await vi.waitFor(() => expect(state()).toEqual({ ...onPhoton, since: expect.any(Number), first: 101, row: 102 }));
+    await channel.stop();
+
+    channel = viaPhoton();
+    await channel.start(sink());
+    expect(photon.subscribed.at(-1)!.startSeq).toBe(cursor);
+    await channel.stop();
+
+    imsg.add("while on Photon");
+    channel = make();
+    const back = sink();
+    await channel.start(back);
+    expect(await heard(back, 1)).toMatchObject([{ text: "while on Photon" }]);
+    expect(imsg.of("watch.subscribe").map(({ since_rowid }) => since_rowid)).toEqual([101, 102]);
   });
 });
 

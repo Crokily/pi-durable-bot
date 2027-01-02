@@ -35,7 +35,7 @@ const FRESH_PICTURE_MS = 3_000;
 const PICTURE_MS = 1_200;
 const PAGE_PICTURE_WIDTH = 1_280;
 // How this width was found: https://github.com/Crokily/pi-durable-bot/pull/451
-const PART_PICTURE_WIDTH = 848;
+const WAKE_PART_PICTURE_WIDTH = 848;
 const TAKE_TRIES = 5;
 const AROUND_WORDS_MS = 300;
 const LAST_WORDS_MS = 10_000;
@@ -747,13 +747,13 @@ class MeetingChannel implements ChannelAdapter {
         return "data" in shot ? { pictures: [{ picture: await this.#given(room, await this.#smaller(room, shot.data)) }] } : { pictures: [], noPicture: shot.why };
       }
       case "new":
-        return this.#partsShown(room, false);
+        return this.#partsShown(room, false, WAKE_PART_PICTURE_WIDTH);
     }
   }
 
-  async #partsShown(room: Room, all: boolean): Promise<Pick<Scene, "pictures" | "noPicture">> {
+  async #partsShown(room: Room, all: boolean, width: number): Promise<Pick<Scene, "pictures" | "noPicture">> {
     try {
-      const parts = await room.tab.run<PartPicture[]>(`potsSeat.pictures(${all}, ${PART_PICTURE_WIDTH})`);
+      const parts = await room.tab.run<PartPicture[]>(`potsSeat.pictures(${all}, ${width})`);
       const pictures: CallPicture[] = [];
       for (const { kind, name, data, moving } of parts) pictures.push({ of: partName(kind, name), picture: await this.#given(room, data), ...(moving ? { moving } : {}) });
       return { pictures };
@@ -779,7 +779,7 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   async #look(room: Room): Promise<unknown> {
-    const [shot, parts] = await Promise.all([this.#pictureNow(room, 300), this.#partsShown(room, true)]);
+    const [shot, parts] = await Promise.all([this.#pictureNow(room, 300), this.#partsShown(room, true, Infinity)]);
     const pictures = [...("data" in shot ? [{ picture: await this.#given(room, await this.#smaller(room, shot.data)) }] : []), ...parts.pictures];
     const why = ["why" in shot ? `no picture of the page: ${shot.why}` : undefined, parts.noPicture && `no picture of what the others show: ${parts.noPicture}`].filter(Boolean);
     return {

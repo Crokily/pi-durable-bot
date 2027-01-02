@@ -30,7 +30,7 @@ description: Take part in a video call (Google Meet) as in a chat - hear, see, s
 | `admit` | `{"name": "…"}` | lets in someone who waits, by the whole name when others there have a similar one |
 | `record` | `{"on": false}` | keeps no more sound and picture of this call. You still hear it, and the wakes still bring what is new on screen |
 | `captions` | `{"language": "…"}` | the language you hear |
-| `look` | | the call as it looks now, what the others show, and the page's buttons |
+| `look` | | the call as it looks now, what the others show as large as it comes, and the page's buttons |
 | `press` | `{"button": "More options"}` | any other button of the page; the answer lists the buttons there are then |
 | `leave` | | |
 | a Chrome DevTools method, such as `Runtime.evaluate` | its own; with `"tab": "shared"` on what you present, for example to scroll it | |

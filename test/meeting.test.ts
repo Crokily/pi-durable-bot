@@ -849,7 +849,7 @@ process.stdout.write(wav);`,
     expect(imageSize(readFileSync((await channel.live!.scene(place))!.pictures[0]!.picture))).toEqual({ width: 1_280, height: 720 });
   });
 
-  test("a wake brings the newest picture of what someone presents and of someone's camera once, at most 848 wide, and none while nothing there is new; look gives the page 1280 wide", async () => {
+  test("a wake brings the newest picture of what someone presents and of someone's camera once, at most 848 wide, and none while nothing there is new; look gives the page 1280 wide and what is presented as large as it comes", async () => {
     useMeetScript();
     const channel = await open();
     const { place } = await join_(channel);
@@ -866,7 +866,7 @@ process.stdout.write(wav);`,
     ]);
     expect(await pictures()).toEqual([]);
     const looked = (await channel.call("look", {})) as { pictures: string[] };
-    expect(looked.pictures.map((line) => imageSize(readFileSync(/: (.+?\.jpg)/.exec(line)![1]!))?.width)).toEqual([1_280, 848, 640]);
+    expect(looked.pictures.map((line) => imageSize(readFileSync(/: (.+?\.jpg)/.exec(line)![1]!))?.width)).toEqual([1_280, 1_918, 640]);
     await inPage(channel, "fake.presents('Test results', '#ffedd9'), fake.camera('#336699'), 1");
     await until(() => news().length === 3);
     expect(news()[2]!.text).toMatch(/^New on screen: what Ann Lee presents, after it moved from /);

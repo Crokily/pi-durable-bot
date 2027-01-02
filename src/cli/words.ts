@@ -17,6 +17,7 @@ const ALLOW: Record<Language, string> = {
 
 export interface Words {
   intro: string;
+  countNotice: (about: string, file: string) => string;
   gitBashMissing: string;
   misreadFolder: (version: string, folder: string) => string;
   permission: (user: string) => string;
@@ -162,6 +163,7 @@ export interface Words {
 
 const en: Words = {
   intro: "Pots: an AI coworker that lives on your computer.",
+  countNotice: (about, file) => `Once a day, Pots tells pots.sh the version it runs, and nothing else (${about}). To turn this off, put "count": false in ${file}.`,
   gitBashMissing: "On Windows, Pots runs commands with Git Bash. Install Git for Windows (https://git-scm.com/download/win). Then run pots init again.",
   misreadFolder: (version, folder) => `Node.js ${version} has a fault with folders such as ${folder}: files stay that Pots deletes, or Node.js stops without a word. Run the line below in PowerShell. It gives Pots a newer Node.js of its own. Your Node.js and your bots stay as they are.\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) =>
@@ -314,6 +316,7 @@ const en: Words = {
 
 const zh: Words = {
   intro: "Pots：一个住在你电脑上的 AI 同事。",
+  countNotice: (about, file) => `Pots 每天告诉 pots.sh 一次它在跑的版本，不发别的（${about}）。要关掉，在 ${file} 里写上 "count": false。`,
   gitBashMissing: "在 Windows 上，Pots 用 Git Bash 跑命令。请先装 Git for Windows（https://git-scm.com/download/win），再运行 pots init。",
   misreadFolder: (version, folder) => `Node.js ${version} 有个毛病：在 ${folder} 这样的文件夹里，Pots 要删的文件会删不掉，Node.js 也可能自己退出。请在 PowerShell 里运行下面这行。它给 Pots 单独装一份新的 Node.js，你的 Node.js 和 bot 都不变。\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) => `Pots 会用你现在登录的电脑账户（${user}），完全接管这台电脑。它会跑命令、装软件、用屏幕、鼠标和键盘，事先不问你。最好给它一台单独的电脑或虚拟机。继续吗？`,
@@ -462,6 +465,7 @@ const zh: Words = {
 
 const pt: Words = {
   intro: "Pots: um colega de trabalho com IA que vive no seu computador.",
+  countNotice: (about, file) => `Uma vez por dia, o Pots informa ao pots.sh a versão que está rodando, e nada mais (${about}). Para desligar, coloque "count": false em ${file}.`,
   gitBashMissing: "No Windows, o Pots usa o Git Bash para executar comandos. Instale o Git for Windows (https://git-scm.com/download/win). Depois, execute pots init de novo.",
   misreadFolder: (version, folder) => `O Node.js ${version} tem uma falha com pastas como ${folder}: ficam arquivos que o Pots apaga, ou o Node.js para sem aviso. Execute a linha abaixo no PowerShell. Ela dá ao Pots um Node.js próprio e mais novo. O seu Node.js e os seus bots ficam como estão.\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) =>

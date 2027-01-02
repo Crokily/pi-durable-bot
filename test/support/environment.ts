@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { firefox, webkit } from "playwright-core";
@@ -11,7 +13,7 @@ declare module "vitest" {
   }
 }
 
-export default function setup(project: TestProject): () => void {
+export default async function setup(project: TestProject): Promise<() => void> {
   const browserPaths: Record<string, string> = {};
   for (const engine of [firefox, webkit]) {
     try {
@@ -51,7 +53,13 @@ export default function setup(project: TestProject): () => void {
   mkdirSync(home);
   process.env.HOME = home;
   process.env.USERPROFILE = home;
+
+  const counts = createServer((request, response) => request.resume().on("end", () => response.writeHead(204).end()));
+  await new Promise<void>((resolve) => counts.listen(0, "127.0.0.1", resolve));
+  counts.unref();
+  process.env.POTS_TEST_COUNT_URL = `http://127.0.0.1:${(counts.address() as AddressInfo).port}/count`;
   return () => {
+    counts.close();
     remove();
     const left = before && readdirSync(system).filter((name) => !before.has(name) && name !== sharedByEveryPots);
     if (left?.length) throw new Error(`The tests left ${left.join(", ")} in ${system}. Make what made them use os.tmpdir(), which is the run's own folder, or pass TMPDIR, TMP and TEMP on to a process it starts.`);

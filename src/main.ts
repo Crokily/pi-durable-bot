@@ -10,6 +10,7 @@ import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, type BotDefinition, botPaths, readDefinition } from "./bot/definition.ts";
 import { renderReleaseNotice } from "./bot/prompt.ts";
+import { DailyCount } from "./core/count.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
 import { shownProxy } from "./core/proxy.ts";
 import { ReleaseWatch } from "./core/release.ts";
@@ -84,6 +85,7 @@ export async function runGateway(): Promise<void> {
   const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number; restarts: number; failedAt?: number }>();
   const ending = new Map<string, Promise<void>>();
   const releases = new ReleaseWatch(log);
+  const count = new DailyCount({ home: POTS_HOME, settings: SETTINGS_FILE, print: log });
   const invalid = new Map<string, string>();
   const failed = new Map<string, { text: string | undefined; at: number; inUse?: Definition; restarts?: number }>();
   let scanning: Promise<void> = Promise.resolve();
@@ -244,6 +246,7 @@ export async function runGateway(): Promise<void> {
     log("shutdown", { signal });
     clearInterval(timer);
     releases.stop();
+    count.stop();
     const credentialWritesEnd = Date.now() + CREDENTIAL_WRITES_END_MS;
     const deadline = setTimeout(() => process.exit(1), 25_000);
     const support = await foundScopeSupport();
@@ -281,6 +284,7 @@ export async function runGateway(): Promise<void> {
   void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
   timer = setInterval(() => void rescan(), SCAN_MS);
   releases.start();
+  count.start();
   setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address, replaces) => running.get(id)?.bot.setupChat(address, replaces) }).catch((error: unknown) => {
     log("setup pages failed", { error: String(error) });
     return undefined;

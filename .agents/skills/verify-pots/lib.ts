@@ -156,6 +156,7 @@ export function environment(run: Run): NodeJS.ProcessEnv {
     NO_COLOR: "1",
     LC_MESSAGES: "C",
     ...(run.bot ? { POTS_BOT: BOT } : {}),
+    POTS_TEST_COUNT_URL: "http://127.0.0.1:9/count",
     ...run.env,
     POTS_HOME: home(run),
     POTS_VERIFY_RUN: run.dir,

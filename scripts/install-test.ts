@@ -83,6 +83,9 @@ mkdirSync(piDir, { recursive: true });
 const fake = { baseUrl: model.url, api: "openai-completions", apiKey: "fake", compat: { supportsDeveloperRole: false, supportsReasoningEffort: false }, models: [{ id: "coworker", contextWindow: 128_000 }] };
 writeFileSync(models, JSON.stringify({ providers: { fake } }, null, 2));
 
+mkdirSync(potsHome, { recursive: true });
+writeFileSync(join(potsHome, "settings.json"), JSON.stringify({ count: false }));
+
 const created = await must(pots, ["init", "--yes", "--name", "CI", "--model", "fake/coworker", "--judge", "off", "--no-service", "--no-chat"]);
 const dir = /^Created (.+)$/m.exec(created)?.[1]?.trim();
 if (!dir) fail("pots init did not say which folder it made");

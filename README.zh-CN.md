@@ -262,7 +262,7 @@ irm https://pots.sh/install.ps1 | iex
 Pots 每天向 npm 查一次最新版本，请求里只有包名。查到新版后，`pots status` 会显示。你私聊的第一个 bot 觉得新版对你有用，才会在聊天时顺带提一句。你同意后，它会升级 Pots，重启这台电脑上的所有 bot。你说「先不升」或没回，即使又出了新版，它也不再问。只有你升级之后，才会有下一次提醒，两次至少隔一周；在稳定版和实验版之间换过以后，可以马上再提醒。
 
 <a id="daily-count"></a>
-Pots 每天还会告诉 pots.sh（Pots 的网站）一次它在跑哪个版本，这样我们才知道每天有多少个 Pots 在跑、跑的是哪些版本。它发给 `https://pots.sh/count` 的内容只有 `{"version":"0.9.17"}`：不发名字，不发 ID，也不发聊天内容。pots.sh 只把这个版本当天（UTC）的计数加一，别的什么都不存。pots.sh 在 Cloudflare 上，和访问任何网站一样，Cloudflare 能看到你的 IP。pots.sh 不把 IP 存到任何地方，只在内存里留到当天（UTC）结束，用来防止同一个地址刷数。一个 Pots 一天只算一次，不管它有几个 bot、重启几次。谁都能在 https://pots.sh/count 看到这些数。想关掉，就让你的 bot 去关，或者在 `~/.pots/settings.json` 里写上 `"count": false`，或者先设好 `DO_NOT_TRACK=1`，再运行安装命令或任意一个 `pots` 命令，它会替你写上这个设置。从那以后，Pots 不再发计数。
+Pots 每天还会告诉 pots.sh（Pots 的网站）一次它在跑哪个版本，这样我们才知道每天有多少个 Pots 在跑、跑的是哪些版本。它发给 `https://pots.sh/count` 的内容只有 `{"version":"0.9.17"}`：不发名字，不发 ID，也不发聊天内容。pots.sh 只把这个版本当天（UTC）的计数加一，别的什么都不存。pots.sh 在 Cloudflare 上，和访问任何网站一样，Cloudflare 能看到你的 IP。pots.sh 不把 IP 存到任何地方，只在内存里留到当天（UTC）结束，让同一个地址不容易刷数。一个 Pots 一天只算一次，不管它有几个 bot、重启几次。谁都能在 https://pots.sh/count 看到这些数。想关掉，就让你的 bot 去关，或者在 `~/.pots/settings.json` 里写上 `"count": false`，或者先设好 `DO_NOT_TRACK=1`，再运行安装命令或任意一个 `pots` 命令，它会替你写上这个设置。从那以后，Pots 不再发计数。
 
 卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。这个文件夹之外还会留下：安装命令加的 `PATH`（macOS 和 Linux 上在 shell 的配置文件里）、npm 的缓存，以及 Linux 上的 linger 设置（管理员用 `loginctl disable-linger <用户名>` 关掉）。`~/.pi/` 请留着：它是 pi 自己的文件夹，存着你的模型登录。
 

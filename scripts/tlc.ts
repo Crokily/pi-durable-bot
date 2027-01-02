@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ownTempFolder } from "./checks.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const specDir = join(root, "spec");
@@ -22,10 +23,12 @@ if (configs.length === 0) {
   process.exit(2);
 }
 
+ownTempFolder("tlc-");
+const letASignalEndTheRun = () => new Promise((resolve) => setImmediate(resolve));
 let failed = 0;
 for (const config of configs) {
   const model = `${config.split(".")[0]}.tla`;
-  const meta = mkdtempSync(join(tmpdir(), "tlc-"));
+  const meta = mkdtempSync(join(tmpdir(), "states-"));
   const started = Date.now();
   const result = spawnSync(
     java,
@@ -42,5 +45,6 @@ for (const config of configs) {
     failed++;
     console.log(`FAIL  ${config} (exit ${result.status ?? result.error?.message}), ${seconds} s\n${output}`);
   }
+  await letASignalEndTheRun();
 }
 process.exit(failed > 0 ? 1 : 0);

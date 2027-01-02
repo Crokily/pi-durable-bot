@@ -53,7 +53,7 @@ export interface Lease extends Holder {
 
 export type Taken = { ok: true; held(): boolean; done(): void } | { ok: false; lease: Lease };
 
-function defaultFile(): string {
+export function defaultFile(): string {
   if (process.platform === "win32") return join(tmpdir(), "pots-screens.sqlite");
   return join("/tmp", `pots-screens-${process.getuid?.() ?? "user"}.sqlite`);
 }

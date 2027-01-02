@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { firefox, webkit } from "playwright-core";
 import type { TestProject } from "vitest/node";
+import { defaultFile as screenLeases } from "../../src/agent/screen.ts";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -30,7 +31,16 @@ export default function setup(project: TestProject): () => void {
   // pi opens a sign-in page with open, rundll32 or xdg-open (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/open-browser.ts#L11-L16).
   // On GNOME or XFCE, xdg-open asks the desktop and does not read $BROWSER (https://gitlab.freedesktop.org/xdg/xdg-utils/-/blob/v1.2.1/scripts/xdg-open.in#L611-L634).
   for (const key of ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]) delete process.env[key];
-  const folder = mkdtempSync(join(tmpdir(), "pots-test-env-"));
+  const system = tmpdir();
+  const onlyTheTestsWriteThere = process.platform !== "darwin";
+  const before = process.env.CI && onlyTheTestsWriteThere ? new Set(readdirSync(system)) : undefined;
+  const sharedByEveryPots = basename(screenLeases());
+  // A Unix socket path has at most 103 bytes on macOS, where tmpdir() alone takes about 49 (https://nodejs.org/docs/latest-v24.x/api/net.html#identifying-paths-for-ipc-connections).
+  const folder = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : system, "pots-run-"));
+  // Chrome on macOS reads MAC_CHROMIUM_TMPDIR, not TMPDIR (https://chromium.googlesource.com/chromium/src/+/refs/heads/main/base/files/file_util_apple.mm#37).
+  for (const name of ["TMPDIR", "TMP", "TEMP", "MAC_CHROMIUM_TMPDIR"]) process.env[name] = folder;
+  const remove = () => rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+  process.once("exit", remove);
   const bin = join(folder, "bin");
   mkdirSync(bin);
   for (const name of ["xdg-open", "open"]) writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -41,5 +51,9 @@ export default function setup(project: TestProject): () => void {
   mkdirSync(home);
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  return () => rmSync(folder, { recursive: true, force: true });
+  return () => {
+    remove();
+    const left = before && readdirSync(system).filter((name) => !before.has(name) && name !== sharedByEveryPots);
+    if (left?.length) throw new Error(`The tests left ${left.join(", ")} in ${system}. Make what made them use os.tmpdir(), which is the run's own folder, or pass TMPDIR, TMP and TEMP on to a process it starts.`);
+  };
 }

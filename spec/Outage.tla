@@ -4,7 +4,11 @@
 (* the note of src/agent/agent.ts and the lines of src/bot/bot.ts handle   *)
 (* it: one run, the wake a person sent it in one place, and its model,     *)
 (* which fails for a while and then answers. The process may die between   *)
-(* any two steps.                                                          *)
+(* any two steps, and so may the bot alone: after a storage error, the     *)
+(* gateway starts it again in the same process once it can write           *)
+(* (Bot.failure, Bot.canWrite). What Pots holds of a model is the          *)
+(* process's, one Availability for all its bots, so a bot that starts      *)
+(* again finds the holds as they were.                                     *)
 (*                                                                         *)
 (* A failed request does not end the run at once: pi-durable records the   *)
 (* failure in the journal and sleeps, durably, until it tries again. Pots  *)
@@ -114,8 +118,8 @@ VARIABLES
     failed,    \* posts of lines that failed
     unclear,   \* without CanLook: posts of lines that reached the platform, and Pots did not learn it
     on,        \* durable: the model in use
-    hold,      \* in memory, of each model: "none"; "checking": Pots holds its requests and pings it; "unchecked": holds them, no pings
-    spent,     \* in memory: the models held for a usage limit
+    hold,      \* in the process's memory, of each model: "none"; "checking": Pots holds its requests and pings it; "unchecked": holds them, no pings
+    spent,     \* in the process's memory: the models held for a usage limit
     tries,
     others,
     crashes
@@ -408,9 +412,9 @@ Turn ==
     /\ PostAnswer \/ Skip \/ Begin \/ PostLine
     /\ UNCHANGED <<journal, pc, note, preparing, models, tries, crashes>>
 
-\* The process dies: what is in memory is gone, also the hold. A try that was out is made again; an answer that had
-\* begun stays in the journal as cut off (cut). A run that kept the note but not the answer asks the model again. The
-\* platform may have taken the line whose post was out.
+\* The process dies, or the bot alone starts again after a storage error: what is in the bot's memory is gone. A try that
+\* was out is made again; an answer that had begun stays in the journal as cut off (cut). A run that kept the note but
+\* not the answer asks the model again. The platform may have taken the line whose post was out.
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
@@ -418,9 +422,12 @@ Crash ==
     /\ preparing' = {}
     /\ queue' = <<>>
     /\ post' = "none"
-    \* The bot starts on the model it was on, and asks those above it before it goes back.
-    /\ hold' = [m \in 1..Models |-> IF m < on THEN "checking" ELSE "none"]
-    /\ spent' = 1..(on - 1)
+    \* The bot starts on the model it was on, and asks those above it before it goes back (Bot.#watchAbove). A new
+    \* process holds no other model; in the same process, the holds stay as they were.
+    /\ \/ /\ hold' = [m \in 1..Models |-> IF m < on THEN "checking" ELSE "none"]
+          /\ spent' = 1..(on - 1)
+       \/ /\ hold' = [m \in 1..Models |-> IF m < on /\ hold[m] = "none" THEN "checking" ELSE hold[m]]
+          /\ spent' = spent \cup 1..(on - 1)
     /\ pc' = IF pc = "noted" THEN "request" ELSE IF pc = "ended" THEN AfterRun ELSE pc
     /\ \/ journal' = journal
        \/ (pc = "noted" \/ (pc = "request" /\ ~Spent(journal))) /\ journal' = Append(journal, "cut")

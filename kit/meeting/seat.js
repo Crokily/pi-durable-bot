@@ -782,19 +782,23 @@
       if (now - part.gone > GONE) parts.delete(id);
     }
   };
-  const frameOf = async ({ video }) => {
-    const canvas = new OffscreenCanvas(video.videoWidth, video.videoHeight);
-    canvas.getContext("2d").drawImage(video, 0, 0);
+  const frameOf = async ({ video }, width) => {
+    const scale = Math.min(1, width / video.videoWidth);
+    const canvas = new OffscreenCanvas(Math.round(video.videoWidth * scale), Math.round(video.videoHeight * scale));
+    const paper = canvas.getContext("2d");
+    paper.imageSmoothingQuality = "high";
+    paper.drawImage(video, 0, 0, canvas.width, canvas.height);
     return base64(new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 })).arrayBuffer()));
   };
-  // The newest picture of each part that changed since the bot last got one of it; with all, of each part.
-  seat.pictures = async (all = false) => {
+  // The newest picture of each part that changed since the bot last got one of it, at most width wide; with all, of
+  // each part.
+  seat.pictures = async (all, width) => {
     const given = [];
     for (const part of parts.values()) {
       if (part.gone || !part.video.videoWidth) continue;
       const pixels = small(part);
       if (!all && part.given && !changed(part.kind, pixels, part.given)) continue;
-      given.push({ kind: part.kind, name: part.name, data: await frameOf(part), ...(part.since ? { moving: part.since } : {}) });
+      given.push({ kind: part.kind, name: part.name, data: await frameOf(part, width), ...(part.since ? { moving: part.since } : {}) });
       part.given = pixels;
     }
     return given;

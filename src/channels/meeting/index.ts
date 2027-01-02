@@ -33,7 +33,9 @@ const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
 const FRESH_PICTURE_MS = 3_000;
 const PICTURE_MS = 1_200;
-const WAKE_PICTURE_WIDTH = 1_280;
+const PAGE_PICTURE_WIDTH = 1_280;
+// How this width was found: https://github.com/Crokily/pi-durable-bot/pull/451
+const PART_PICTURE_WIDTH = 848;
 const TAKE_TRIES = 5;
 const AROUND_WORDS_MS = 300;
 const LAST_WORDS_MS = 10_000;
@@ -751,7 +753,7 @@ class MeetingChannel implements ChannelAdapter {
 
   async #partsShown(room: Room, all: boolean): Promise<Pick<Scene, "pictures" | "noPicture">> {
     try {
-      const parts = await room.tab.run<PartPicture[]>(`potsSeat.pictures(${all})`);
+      const parts = await room.tab.run<PartPicture[]>(`potsSeat.pictures(${all}, ${PART_PICTURE_WIDTH})`);
       const pictures: CallPicture[] = [];
       for (const { kind, name, data, moving } of parts) pictures.push({ of: partName(kind, name), picture: await this.#given(room, data), ...(moving ? { moving } : {}) });
       return { pictures };
@@ -761,7 +763,7 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   #smaller(room: Room, data: string): Promise<string> {
-    return room.tab.run<string>(`potsSeat.smaller("${data}", ${WAKE_PICTURE_WIDTH})`).catch(() => data);
+    return room.tab.run<string>(`potsSeat.smaller("${data}", ${PAGE_PICTURE_WIDTH})`).catch(() => data);
   }
 
   async #given(room: Room, data: string): Promise<string> {
@@ -778,7 +780,7 @@ class MeetingChannel implements ChannelAdapter {
 
   async #look(room: Room): Promise<unknown> {
     const [shot, parts] = await Promise.all([this.#pictureNow(room, 300), this.#partsShown(room, true)]);
-    const pictures = [...("data" in shot ? [{ picture: await this.#given(room, shot.data) }] : []), ...parts.pictures];
+    const pictures = [...("data" in shot ? [{ picture: await this.#given(room, await this.#smaller(room, shot.data)) }] : []), ...parts.pictures];
     const why = ["why" in shot ? `no picture of the page: ${shot.why}` : undefined, parts.noPicture && `no picture of what the others show: ${parts.noPicture}`].filter(Boolean);
     return {
       state: room.call.state,

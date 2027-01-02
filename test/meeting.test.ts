@@ -839,17 +839,17 @@ process.stdout.write(wav);`,
     expect(bytes[0]!.equals(bytes[1]!)).toBe(false);
   });
 
-  test("the way of today: a wake shows a large window 1280 wide, and look as large as it is", async () => {
+  test("the way of today: a wake and look show a large window 1280 wide", async () => {
     useMeetScript();
     const channel = await open({ wakePictures: "page" });
     const { place } = await join_(channel);
     await channel.call("Emulation.setDeviceMetricsOverride", { width: 1_280, height: 720, deviceScaleFactor: 2, mobile: false });
     const looked = (await channel.call("look", {})) as { pictures: string[] };
-    expect(imageSize(readFileSync(/: (.+\.jpg)$/.exec(looked.pictures[0]!)![1]!))).toEqual({ width: 2_560, height: 1_440 });
+    expect(imageSize(readFileSync(/: (.+\.jpg)$/.exec(looked.pictures[0]!)![1]!))).toEqual({ width: 1_280, height: 720 });
     expect(imageSize(readFileSync((await channel.live!.scene(place))!.pictures[0]!.picture))).toEqual({ width: 1_280, height: 720 });
   });
 
-  test("a wake brings the newest picture of what someone presents and of someone's camera once, as large as it comes, and none while nothing there is new", async () => {
+  test("a wake brings the newest picture of what someone presents and of someone's camera once, at most 848 wide, and none while nothing there is new; look gives the page 1280 wide", async () => {
     useMeetScript();
     const channel = await open();
     const { place } = await join_(channel);
@@ -861,10 +861,12 @@ process.stdout.write(wav);`,
     expect(news()).toMatchObject([{ kind: "system", past: true }, { kind: "system", past: true }]);
     const first = await pictures();
     expect(first.map(({ of, size }) => ({ of, size }))).toEqual([
-      { of: "what Ann Lee presents", size: { width: 1_918, height: 992 } },
+      { of: "what Ann Lee presents", size: { width: 848, height: 439 } },
       { of: "Ann Lee's camera", size: { width: 640, height: 360 } },
     ]);
     expect(await pictures()).toEqual([]);
+    const looked = (await channel.call("look", {})) as { pictures: string[] };
+    expect(looked.pictures.map((line) => imageSize(readFileSync(/: (.+?\.jpg)/.exec(line)![1]!))?.width)).toEqual([1_280, 848, 640]);
     await inPage(channel, "fake.presents('Test results', '#ffedd9'), fake.camera('#336699'), 1");
     await until(() => news().length === 3);
     expect(news()[2]!.text).toMatch(/^New on screen: what Ann Lee presents, after it moved from /);

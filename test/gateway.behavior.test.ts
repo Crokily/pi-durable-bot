@@ -608,6 +608,20 @@ const limited = (until: number): FakeReply => ({
   fail: { status: 429, message: "This request would exceed your account's rate limit.", headers: { "retry-after": String(Math.max(1, Math.ceil((until - Date.now()) / 1_000))) } },
 });
 
+const limitedFromFirst = (waits: Record<string, number>, then: (request: FakeRequest) => FakeReply) => {
+  let first: number | undefined;
+  const until = (id: string) => {
+    const wait = waits[id];
+    return first === undefined || wait === undefined ? undefined : first + wait;
+  };
+  const reply = (request: FakeRequest): FakeReply => {
+    first ??= request.at;
+    const end = until(request.model);
+    return end !== undefined && request.at < end ? limited(end) : then(request);
+  };
+  return { until, reply };
+};
+
 const jobInAChannel = (request: FakeRequest): FakeReply => {
   if (judgeRequests(model).includes(request)) return { text: JSON.stringify({ related: 0.1, respond: 0.1 }) };
   const last = request.messages.at(-1)!;
@@ -942,17 +956,13 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway.say("dm-alice", "alice", "hello");
     await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]!.text).toBe(noUsageLine(`at about ${formatClock(reset * 1000)}`));
-    expect(agentRequests(model)).toHaveLength(1);
-    await gateway.command("wake", "--note", "look in");
-    await waitFor(() => failedRuns() === 2, { what: "the second run's stop" });
-    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; a new message or a new child makes a try before it; last error: 429/);
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit" });
     expect(model.requests.filter((request) => request.at < reset * 1000).filter((request) => !isPing(request))).toHaveLength(1);
     const ping = model.requests.find(isPing)!;
     expect(ping.at).toBeGreaterThanOrEqual(reset * 1000);
     expect(ping.at).toBeLessThan(reset * 1000 + 2_500);
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
-    expect(wakes(model).at(-1)).toMatch(/\n2 runs ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: its provider says to wait until .+\)\)/);
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: its provider says to wait until .+\)\)/);
     forget();
   });
 
@@ -970,6 +980,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await pause(1.5 * MINUTE);
     await gateway.command("wake", "--note", "look in");
     await waitFor(() => failedRuns() === 2, { what: "the timed wake's stop" });
+    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; a new message or a new child makes a try before it; last error: 429/);
     await pause(1.5 * MINUTE);
     expect(model.requests).toHaveLength(1);
 
@@ -981,6 +992,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     const read = agentRequests(model)[1]!.messages.map((message) => message.content).join("\n");
     expect(read).toContain("write the report");
     expect(read).toContain("I added usage");
+    expect(notes().at(-1)).toMatch(/\n2 runs ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: its provider says to wait until .+\)\)/);
     expect(gateway.pots("status")).not.toMatch(/model fake\/coworker.*: held/);
     forget();
   });
@@ -1154,8 +1166,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
   });
 
   it("goes on for the people it stopped for: it shows typing there, hears a follow-up without a mention, and a child it starts works for that place", async () => {
-    const reset = Date.now() + 12_000;
-    model = await startFakeModel((request) => (Date.now() < reset ? limited(reset) : jobInAChannel(request)));
+    model = await startFakeModel(limitedFromFirst({ coworker: 12_000 }, jobInAChannel).reply);
     gateway = new TestGateway({ model, judge: "main", env: { POTS_TEST_TIME_SCALE: "0.01" } });
     await gateway.start();
     gateway.say("general", "alice", `@${ME} big job`);
@@ -1341,8 +1352,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
   });
 
   it("tells the bot that it had stopped and what Pots said for it, when every model was at its limit and one answers again", async () => {
-    const until = { coworker: Date.now() + 15_000, helper: Date.now() + 600_000 };
-    model = await startFakeModel((request) => (Date.now() < until[request.model as keyof typeof until] ? limited(until[request.model as keyof typeof until]) : coworker(request)));
+    model = await startFakeModel(limitedFromFirst({ coworker: 15_000, helper: 600_000 }, coworker).reply);
     gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
     writeBotJson({ fallback: ["fake/helper"] });
     await gateway.start();
@@ -1368,8 +1378,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
   });
 
   it("goes on with a fallback that another bot had used up once it answers again, at the time its line named", async () => {
-    const until = { coworker: Date.now() + 600_000, helper: Date.now() + 25_000 };
-    model = await startFakeModel((request) => (Date.now() < until[request.model as keyof typeof until] ? limited(until[request.model as keyof typeof until]) : coworker(request)));
+    model = await startFakeModel(limitedFromFirst({ coworker: 600_000, helper: 25_000 }, coworker).reply);
     gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
     writeBotJson({ fallback: ["fake/helper"] });
     const other = join(gateway.home, "platform-other");
@@ -1377,7 +1386,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
     writeFileSync(join(gateway.home, "bots", "other", "bot.json"), JSON.stringify({ name: "Other", model: "fake/helper", judge: "off", channels: [{ id: CHANNEL, type: "test", dir: other, me: ME }] }));
     await gateway.start();
     appendRecordSync(platformFile(other), { id: "m-bob", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "use it up" });
-    await waitFor(async () => (await gateway.command("status")).includes("model fake/helper: held"), { what: "fake/helper to be held" });
+    await waitFor(() => readPlatform(other).some((line) => line.person === ME && line.text?.startsWith("I stopped: ")), { what: "the other bot's stopped line" });
     gateway.say("dm-alice", "alice", "are you there?");
     await waitFor(() => gateway.sent().length === 2, { what: "the stopped line and the answer" });
     expect(gateway.sent()[0]!.text).toMatch(/^I stopped: .* I will carry on by myself at about /);
@@ -1405,8 +1414,8 @@ describe("fallback models", { timeout: 90_000 }, () => {
   });
 
   it("says no second line after a restart while every model is at its limit, asks its own model only at its time, and goes on with the first that is back", async () => {
-    const until = { coworker: Date.now() + 25_000, helper: Date.now() + 600_000 };
-    model = await startFakeModel((request) => (Date.now() < until[request.model as keyof typeof until] ? limited(until[request.model as keyof typeof until]) : coworker(request)));
+    const limit = limitedFromFirst({ coworker: 25_000, helper: 600_000 }, coworker);
+    model = await startFakeModel(limit.reply);
     gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
     writeBotJson({ fallback: ["fake/helper"] });
     await gateway.start();
@@ -1417,7 +1426,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
     expect(agentRequests(model).at(-1)!.model).toBe("coworker");
-    expect(model.requests.filter((request) => request.model === "coworker" && request.at < until.coworker)).toHaveLength(1);
+    expect(model.requests.filter((request) => request.model === "coworker" && request.at < limit.until("coworker")!)).toHaveLength(1);
     forget();
   });
 

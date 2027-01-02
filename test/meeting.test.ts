@@ -141,6 +141,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     await until(() => inPage(channel, "potsSite.parts().length === 1"));
     await sleep(1_500);
     expect(await channel.live!.scene(place)).toMatchObject({ inside: true, people: ["Ann Lee"], pictures: [] });
+    expect(happened.filter((each) => each.text?.startsWith("New on screen"))).toEqual([]);
     await until(async () => (await channel.live!.scene(place))!.recordings.find((each) => each.of === "sound" && existsSync(each.path)));
     expect(happened.filter((each) => each.text?.includes("second line"))).toEqual([]);
     await channel.call("leave", {});
@@ -861,6 +862,7 @@ process.stdout.write(wav);`,
     await inPage(channel, "fake.presents('Build status'), fake.camera('#336699'), 1");
     await until(() => news().length === 2);
     expect(news()).toMatchObject([{ kind: "system", past: true }, { kind: "system", past: true }]);
+    expect(new Set(news().map(({ text }) => text))).toEqual(new Set(["New on screen: what Ann Lee presents", "New on screen: Ann Lee's camera"]));
     const first = await pictures();
     expect(first.map(({ of, size }) => ({ of, size }))).toEqual([
       { of: "what Ann Lee presents", size: { width: 848, height: 439 } },
@@ -880,6 +882,32 @@ process.stdout.write(wav);`,
     expect((await pictures()).map(({ of }) => of)).toEqual(["Ann Lee's camera"]);
     await channel.call("Emulation.clearDeviceMetricsOverride", {});
     expect(await inPage(channel, "innerWidth")).toBe(wide / 2);
+  });
+
+  test("the bot's own picture is not new on screen, also before the page marks it as the bot's", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    await inPage(channel, "fake.selfView(), 1");
+    await until(() => inPage(channel, "potsSite.parts().length === 1"));
+    await sleep(2_500);
+    expect(happened.filter((each) => each.text?.startsWith("New on screen"))).toEqual([]);
+    expect((await channel.live!.scene(place))!.pictures).toEqual([]);
+  });
+
+  test("Pots comes back to a call whose page has the scripts of an older Pots: a wake brings what is new on screen again, and look gives what is shown", async () => {
+    useMeetScript();
+    const before = await open();
+    const { place } = await join_(before);
+    await inPage(before, "potsSeat.shown?.stop(), delete potsSeat.shown, delete potsSeat.pictures, delete potsSeat.mine, delete potsSite.parts, 1");
+    await before.stop();
+    channels = [];
+    const after = await open();
+    await inPage(after, "fake.presents('Build status'), 1");
+    await until(() => happened.find((each) => each.text === "New on screen: what Ann Lee presents"));
+    expect((await after.live!.scene(place))!.pictures.map(({ of }) => of)).toEqual(["what Ann Lee presents"]);
+    const looked = (await after.call("look", {})) as { pictures: string[] };
+    expect(looked.pictures.map((line) => line.replace(/: .*/, ""))).toEqual(["The call right now", "On screen now, what Ann Lee presents"]);
   });
 
   test("its picture is the bot's to move or to draw, until it is done with its work; a drawing that fails gives the usual one back", async () => {

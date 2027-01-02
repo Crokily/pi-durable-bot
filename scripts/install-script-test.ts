@@ -128,6 +128,8 @@ writeFileSync(models, JSON.stringify({ providers: { fake } }, null, 2));
 
 const potsDir = join(homedir(), ".pots");
 if (existsSync(potsDir)) fail(`${potsDir} is there already; this needs a computer without Pots`);
+mkdirSync(potsDir, { recursive: true });
+writeFileSync(join(potsDir, "settings.json"), JSON.stringify({ count: false }));
 const clean = withPath({ ...process.env, POTS_PACKAGE: pkg, NO_COLOR: "1" }, withoutNode(process.env.PATH ?? ""));
 for (const key of ["POTS_HOME", "PI_CODING_AGENT_DIR", "POTS_NO_INIT"]) delete clean[key];
 check(spawnSync(windows ? "where" : "sh", windows ? ["node"] : ["-c", "command -v node"], { env: clean }).status !== 0, "a node is still on the PATH without Node.js");

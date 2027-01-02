@@ -10,6 +10,7 @@ export interface HostSettings {
   publicUrl?: string;
   pagePort?: number;
   extensions?: string[];
+  count?: boolean;
 }
 
 export function readSettings(file = SETTINGS_FILE): HostSettings {
@@ -37,6 +38,10 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
       throw new Error(`${file}: "extensions" must be a list of paths or package sources`);
     }
     result.extensions = extensions;
+  }
+  if (settings.count !== undefined && settings.count !== null) {
+    if (typeof settings.count !== "boolean") throw new Error(`${file}: "count" must be true or false`);
+    result.count = settings.count;
   }
   return result;
 }

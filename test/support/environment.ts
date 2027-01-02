@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { firefox, webkit } from "playwright-core";
@@ -10,7 +12,7 @@ declare module "vitest" {
   }
 }
 
-export default function setup(project: TestProject): () => void {
+export default async function setup(project: TestProject): Promise<() => void> {
   const browserPaths: Record<string, string> = {};
   for (const engine of [firefox, webkit]) {
     try {
@@ -41,5 +43,13 @@ export default function setup(project: TestProject): () => void {
   mkdirSync(home);
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  return () => rmSync(folder, { recursive: true, force: true });
+
+  const counts = createServer((request, response) => request.resume().on("end", () => response.writeHead(204).end()));
+  await new Promise<void>((resolve) => counts.listen(0, "127.0.0.1", resolve));
+  counts.unref();
+  process.env.POTS_TEST_COUNT_URL = `http://127.0.0.1:${(counts.address() as AddressInfo).port}/count`;
+  return () => {
+    counts.close();
+    rmSync(folder, { recursive: true, force: true });
+  };
 }

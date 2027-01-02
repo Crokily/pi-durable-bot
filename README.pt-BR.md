@@ -146,7 +146,7 @@ Mais em [docs/computer.md](docs/computer.md): `grep` e `find`, a tela e quem a c
 
 Tarefas demoradas não impedem o bot de conversar. Com a ferramenta `task`, ele cria **agentes filhos**: trabalham em segundo plano com `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` e `task`, sem as ações de canal, e recebem as instruções que o bot escreve para eles. Primeiro ele responde à pessoa, depois delega a tarefa e fica livre para a próxima mensagem. Quando ele mesmo executa um comando demorado, a mensagem de uma pessoa ainda chega até ele: depois de 10 segundos, o comando passa para segundo plano e continua rodando, e o bot fica sabendo quando termina.
 
-Ele funciona como uma sessão do [pi](https://github.com/earendil-works/pi): lê `AGENTS.md` e usa [Agent Skills](https://agentskills.io) dos mesmos locais que o pi. Assim, o bot também pode usar as habilidades que você dá ao pi. Como no pi, capturas de tela e fotos são reduzidas para caber no modelo.
+Ele funciona como uma sessão do [pi](https://github.com/earendil-works/pi): lê `AGENTS.md` e usa [Agent Skills](https://agentskills.io) dos mesmos locais que o pi. Assim, o bot também pode usar as habilidades que você dá ao pi. Como no pi, capturas de tela e fotos são reduzidas para caber no modelo. Depois de um tempo, as mais antigas saem do seu contexto; os arquivos continuam onde estão.
 
 Mais em [docs/helpers.md](docs/helpers.md): o que um agente filho guarda e relata, como ele cria seus próprios filhos, `wait` e como o bot escolhe o modelo de cada um.
 

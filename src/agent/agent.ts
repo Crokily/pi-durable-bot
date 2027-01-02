@@ -77,7 +77,7 @@ import {
   WaitInterrupted,
 } from "./children.ts";
 import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade } from "./app-calls.ts";
-import { type CallPictures, withCallPictures } from "./call-pictures.ts";
+import { type CallPictures, withPictures } from "./pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { Choices, ChoicesSent } from "../core/choices.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
@@ -188,11 +188,10 @@ export async function openDatabase(path: string, options: { busyTimeoutMs?: numb
   };
 }
 
-const callPictures = (from: CallPictures) =>
+const pictures = (from: CallPictures) =>
   hook(GenerationTask, {
-    beforeRequest: async (request, api) => {
-      if (api.conversationId !== ROOT_CONVERSATION_ID) return undefined;
-      const messages = await withCallPictures(request.messages, from);
+    beforeRequest: async (request) => {
+      const messages = await withPictures(request.messages, from);
       return messages && { messages };
     },
   });
@@ -573,7 +572,7 @@ export class Agent {
       name: "bot",
       tools: [...channelTools, screenTool],
       sections: options.sections.map((part) => section(part.name, render(part), { tag: false })),
-      hooks: [recordRefresh, ...(options.callPictures ? [callPictures(options.callPictures)] : [])],
+      hooks: [recordRefresh],
     });
     const firstText = async (conversation: ConversationId, name: string, context: Context) => {
       const page = await (await harness?.conversation(conversation, context))?.entries({ order: "ascending" }, 10, undefined, context);
@@ -686,6 +685,7 @@ export class Agent {
       ],
       hooks: [
         requestHooks,
+        pictures(options.callPictures ?? { folder: options.workspace, unkept: () => undefined }),
         ...(options.toolPolicy ? [hook(ToolTask, { beforeTool: options.toolPolicy })] : []),
         ...(secrets ? [hook(ToolTask, { afterTool: (_call, result) => secrets.maskResult(result) })] : []),
       ],

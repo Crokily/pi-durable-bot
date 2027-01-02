@@ -405,6 +405,8 @@
     return stream;
   };
   seat.sharing = () => shared?.getVideoTracks()[0]?.readyState === "live";
+  // Whether a track is the bot's own picture or what it presents, also where the page has not yet marked whose it is.
+  seat.mine = (track) => (canvas !== undefined && track.canvas === canvas) || (shared?.getVideoTracks() ?? []).some((own) => own.label === track.label);
   seat.asksFor = () => (asked ? Date.now() - asked.since : 0);
   // A tab of its own is there for Chrome to take, however long that takes a busy computer. For the screen, Chrome waits
   // for a person when it has not taken it by then.

@@ -20,19 +20,22 @@ Meet's captions grow while a person speaks. A message goes to the bot half a sec
 
 Whether someone speaks is what Meet writes, not what makes a sound: a noise wakes nobody. When there is sound and no words come, the bot is told once in a call, because then the captions can be off or in the wrong language: after 8 seconds when none have come yet, else after 5 minutes.
 
-What wakes nobody is in the next wake, under "Since you last looked", in one line of time with what the bot itself said, who came and went, and what Meet announced. A wake brings a picture of the call, at most 1280 pixels wide, or says why it has none, for example that a busy computer took longer than 1.2 s. `look` gives a picture as large as the window, only while the call is recorded: after `record {"on": false}` it gives none, and the wakes still bring theirs. When the model takes several wakes in one step, only the newest has a picture. The older pictures leave the bot's context, and stay as files for a day.
+What wakes nobody is in the next wake, under "Since you last looked", in one line of time with what the bot itself said, who came and went, what Meet announced, and what came new on screen. The page looks once a second at what someone presents and at each camera of someone else. When one changed and then stood still, that goes in the log: a page flip, a new window, a scroll. A cursor or one changed word is too small for it, and a person who talks moves too little. A wake brings the newest picture of each that changed since the bot last got one of it, at most 848 pixels wide, once; when nothing there changed, it brings none. It names the recordings and the time up to which each is written, so the bot can look back itself. `look` gives a picture of the page, at most 1280 pixels wide, and one of each thing the others show, as large as it comes, also when the call is not recorded. When the model takes several wakes in one step, only the newest picture of each thing shows. Pictures leave the bot's context after a while, the oldest first, together with those it read itself. The files of the call's pictures stay for a day.
+
+Meet sends what someone presents at the size it has on the page. So the page of the call is laid out twice as large as its window, and shown in it at half the size.
 
 ## The script for a site
 
 What knows Google Meet's page is one plain script, [`kit/meeting/meet.google.com.js`](../kit/meeting/meet.google.com.js). When Meet changes, the bot can mend a copy of it in `meeting/` of its own folder. A script for another site goes there too, named after the site's host, such as `meeting/meet.example.com.js`. `join` reads it.
 
-It runs in the page before the page's own scripts, after [`seat.js`](../kit/meeting/seat.js), which gives the page the bot's microphone and picture. It must set `window.potsSite` to an object with these functions. Those that press something return `{done: true}`, or `{done: false, why, buttons}`.
+It runs in the page before the page's own scripts, after [`seat.js`](../kit/meeting/seat.js), which gives the page the bot's microphone and picture. Pots runs it again when it comes back to a call it is in, such as after an update. Then `window.potsSite` is already there: the script gives it only what reads the page, such as a newer `parts()`, and sets up nothing a second time. It must set `window.potsSite` to an object with these functions. Those that press something return `{done: true}`, or `{done: false, why, buttons}`.
 
 | Function | Does |
 |---|---|
 | `state()` | `"in"`, `"waiting"` (someone must let the bot in), `"refused"` or `"out"` |
 | `says()` | optional: what the page says about why the bot is not in the call |
 | `people()` | everyone in the call, as `{id, name, me}`; not what they present |
+| `parts()` | optional: what the others show, as `{id, kind, name, video}`: `kind` is `"presentation"` or `"camera"`, `name` whose it is, `video` the element that shows it. Not the bot's own camera |
 | `title()` | the name of the meeting |
 | `join()`, `leave()` | go in, and out. `join` returns `{state}` |
 | `microphone(on)`, `camera(on)`, `hand(up)`, `muted()` | |

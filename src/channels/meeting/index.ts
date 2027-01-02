@@ -7,6 +7,8 @@ import {
   type Address,
   type AutomaticLine,
   CALL_FILES,
+  type CallPicture,
+  callPictureLine,
   type ChannelAdapter,
   type ChannelConfig,
   type ChannelEnv,
@@ -21,6 +23,7 @@ import {
   type WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome } from "../../core/env-file.ts";
+import { formatClock } from "../../core/time.ts";
 import { Browser, SHOWN_MARK, startChrome, type Tab } from "./chrome.ts";
 import { keepPicture, picturePath, Recorder } from "./recordings.ts";
 import { siteScripts, tileOf } from "./scripts.ts";
@@ -30,10 +33,16 @@ const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
 const FRESH_PICTURE_MS = 3_000;
 const PICTURE_MS = 1_200;
-const WAKE_PICTURE_WIDTH = 1_280;
+const PAGE_PICTURE_WIDTH = 1_280;
+// How this width was found: https://github.com/Crokily/pi-durable-bot/pull/451
+const WAKE_PART_PICTURE_WIDTH = 848;
 const TAKE_TRIES = 5;
 const AROUND_WORDS_MS = 300;
 const LAST_WORDS_MS = 10_000;
+const LAYOUT_TIMES = 2;
+
+const WAKE_PICTURES = ["new", "page", "none"] as const;
+type WakePictures = (typeof WAKE_PICTURES)[number];
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
@@ -42,6 +51,7 @@ export const noWakeFrom = "a name in a call proves nothing, and its sound cannot
 export function validateChannel(config: ChannelConfig): void {
   for (const key of ["profile", "transcribe", "voice", "thinking", "name", "picture"]) if (config[key] !== undefined && !text(config[key])) throw new Error(`channel ${config.id}: "${key}" must be text`);
   if (config.showPots !== undefined && typeof config.showPots !== "boolean") throw new Error(`channel ${config.id}: "showPots" must be a boolean`);
+  if (config.wakePictures !== undefined && !WAKE_PICTURES.includes(config.wakePictures as WakePictures)) throw new Error(`channel ${config.id}: "wakePictures" must be one of ${WAKE_PICTURES.join(", ")}`);
   for (const key of ["profile", "picture"]) if (config[key] !== undefined && !isAbsolute(expandHome(String(config[key])))) throw new Error(`channel ${config.id}: "${key}" must be a full path`);
 }
 
@@ -77,7 +87,19 @@ interface PageLine {
   readonly seconds?: number;
   readonly mine?: boolean;
   readonly ears?: Ears;
+  readonly kind?: PartKind;
 }
+
+type PartKind = "presentation" | "camera";
+
+interface PartPicture {
+  readonly kind: PartKind;
+  readonly name: string;
+  readonly data: string;
+  readonly moving?: number;
+}
+
+const partName = (kind: PartKind, name: string) => (kind === "presentation" ? `what ${name || "someone"} presents` : `${name || "someone"}'s camera`);
 
 type CallState = "waiting" | "in" | "refused" | "removed" | "out" | "";
 
@@ -195,6 +217,10 @@ class MeetingChannel implements ChannelAdapter {
     this.#files = join(env.botDir, "files", "tmp", CALL_FILES.folder);
     this.#voice = voiceOf(text(config.voice), this.#processEnv);
     this.#transcribe = text(config.transcribe);
+  }
+
+  get #wakePictures(): WakePictures {
+    return (this.#config.wakePictures as WakePictures | undefined) ?? "new";
   }
 
   get #processEnv(): NodeJS.ProcessEnv {
@@ -471,11 +497,12 @@ class MeetingChannel implements ChannelAdapter {
     await tab.send("Runtime.enable");
     await tab.send("Runtime.addBinding", { name: "toPots" });
     await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (this.#wakePictures !== "page") await this.#roomy(tab);
     if (call.epoch) {
       const now = await tab.run<SeatNow>("potsSeat.now()");
       const wasIn = call.state === "in";
       room.people = now.people;
-      await tab.run(`Object.assign(potsSetup, ${JSON.stringify(await this.#setup())})`);
+      await this.#scriptsAgain(room).catch((error) => this.#env.log("the page's scripts did not run again", { error: String(error) }));
       await this.#read();
       if (this.#room !== room) return room;
       for (const id of Object.keys(call.spoken)) if (now.saying?.id !== id && !now.waiting.includes(id)) await this.#unsaid(call, id, "restart");
@@ -483,6 +510,18 @@ class MeetingChannel implements ChannelAdapter {
     }
     void this.#watch(room);
     return room;
+  }
+
+  async #scriptsAgain({ call, tab }: Room): Promise<void> {
+    const scripts = await siteScripts(this.#folder, new URL(call.url).hostname, await this.#setup());
+    await tab.run(scripts.source);
+    if (scripts.note) await this.#tell(call, `script:${call.epoch}`, scripts.note);
+  }
+
+  async #roomy(tab: Tab): Promise<void> {
+    await tab.send("Emulation.clearDeviceMetricsOverride");
+    const { width, height } = await tab.run<{ width: number; height: number }>("({ width: innerWidth, height: innerHeight })");
+    await tab.send("Emulation.setDeviceMetricsOverride", { width: width * LAYOUT_TIMES, height: height * LAYOUT_TIMES, deviceScaleFactor: 1, mobile: false, scale: 1 / LAYOUT_TIMES });
   }
 
   async #watch(room: Room): Promise<void> {
@@ -688,10 +727,10 @@ class MeetingChannel implements ChannelAdapter {
 
   async #scene(place: Address): Promise<Scene | undefined> {
     const room = this.#room;
-    if (!room || !this.#inside(place)) return { inside: false, people: [], sends: "Nothing can be said or typed there now.", recordings: [] };
+    if (!room || !this.#inside(place)) return { inside: false, people: [], sends: "Nothing can be said or typed there now.", pictures: [], recordings: [] };
     void this.#thinks(place, true);
     const { spoken } = room.call;
-    const [shot, now] = await Promise.all([this.#pictureNow(room, FRESH_PICTURE_MS), room.tab.run<SeatNow>("potsSeat.now()").catch(() => undefined)]);
+    const [shown, now] = await Promise.all([this.#wakeShows(room), room.tab.run<SeatNow>("potsSeat.now()").catch(() => undefined)]);
     const saying = now?.saying && spoken[now.saying.id] !== undefined ? { text: spoken[now.saying.id]!, soFar: now.saying.soFar } : undefined;
     const waiting = Object.entries(spoken).flatMap(([id, message]) => (id === now?.saying?.id ? [] : [message]));
     return {
@@ -700,13 +739,37 @@ class MeetingChannel implements ChannelAdapter {
       sends: this.#sends(place),
       ...(saying ? { saying } : {}),
       ...(waiting.length ? { waiting } : {}),
-      ...("data" in shot ? { picture: await this.#given(room, await this.#smaller(room, shot.data)) } : { noPicture: shot.why }),
+      ...shown,
       recordings: room.recorder?.recordings ?? [],
     };
   }
 
+  async #wakeShows(room: Room): Promise<Pick<Scene, "pictures" | "noPicture">> {
+    switch (this.#wakePictures) {
+      case "none":
+        return { pictures: [] };
+      case "page": {
+        const shot = await this.#pictureNow(room, FRESH_PICTURE_MS);
+        return "data" in shot ? { pictures: [{ picture: await this.#given(room, await this.#smaller(room, shot.data)) }] } : { pictures: [], noPicture: shot.why };
+      }
+      case "new":
+        return this.#partsShown(room, false, WAKE_PART_PICTURE_WIDTH);
+    }
+  }
+
+  async #partsShown(room: Room, all: boolean, width: number): Promise<Pick<Scene, "pictures" | "noPicture">> {
+    try {
+      const parts = await room.tab.run<PartPicture[]>(`potsSeat.pictures(${all}, ${width})`);
+      const pictures: CallPicture[] = [];
+      for (const { kind, name, data, moving } of parts) pictures.push({ of: partName(kind, name), picture: await this.#given(room, data), ...(moving ? { moving } : {}) });
+      return { pictures };
+    } catch (error) {
+      return { pictures: [], noPicture: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   #smaller(room: Room, data: string): Promise<string> {
-    return room.tab.run<string>(`potsSeat.smaller("${data}", ${WAKE_PICTURE_WIDTH})`).catch(() => data);
+    return room.tab.run<string>(`potsSeat.smaller("${data}", ${PAGE_PICTURE_WIDTH})`).catch(() => data);
   }
 
   async #given(room: Room, data: string): Promise<string> {
@@ -722,14 +785,14 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   async #look(room: Room): Promise<unknown> {
-    const shot = await this.#pictureNow(room, 300);
-    const path = picturePath(this.#sessionFolder(room.call));
-    const keeps = room.recorder !== undefined;
-    if ("data" in shot && keeps) await keepPicture(path, shot.data);
+    const [shot, parts] = await Promise.all([this.#pictureNow(room, 300), this.#partsShown(room, true, Infinity)]);
+    const pictures = [...("data" in shot ? [{ picture: await this.#given(room, await this.#smaller(room, shot.data)) }] : []), ...parts.pictures];
+    const why = ["why" in shot ? `no picture of the page: ${shot.why}` : undefined, parts.noPicture && `no picture of what the others show: ${parts.noPicture}`].filter(Boolean);
     return {
       state: room.call.state,
       people: room.people.map((person) => person.name),
-      ...(!keeps ? { note: "no picture of this call is kept now, so there is none here; each wake still shows you the call" } : "data" in shot ? { picture: path } : { note: `no picture: ${shot.why}` }),
+      pictures: pictures.map((picture) => callPictureLine(picture, true)),
+      ...(why.length ? { note: why.join("; ") } : {}),
       recordings: room.recorder?.recordings ?? [],
       buttons: await this.#page<string[]>(room, "buttons()"),
     };
@@ -1090,6 +1153,8 @@ function happenings(raw: Raw): Happening[] {
       return [{ ...base, kind: "system", fromMe: false, text: raw.text ?? "" }];
     case "told":
       return [told(raw.text ?? "")];
+    case "shown":
+      return [logged(`New on screen: ${partName(raw.kind!, raw.name ?? "")}${raw.from ? `, after it moved from ${formatClock(raw.from, at, true)}` : ""}`)];
   }
   return [];
 }

@@ -2,10 +2,9 @@ import { fileURLToPath } from "node:url";
 import type { CacheEntry, CacheUse, ContextStatus } from "../agent/agent.ts";
 import type { Failing } from "../agent/availability.ts";
 import type { CommandRecord, RunningCommand } from "../agent/background.ts";
-import { callPictureLine } from "../agent/call-pictures.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import { type LeftScope, scopeList } from "../agent/scopes.ts";
-import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
+import { callPictureLine, MAY_HAVE_BEEN_SENT, type PersonInfo, type Recording } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
 import { changelogAt, REPOSITORY } from "../core/version.ts";
@@ -386,6 +385,13 @@ const listed = (names: readonly string[]) => (names.length < 2 ? names.join("") 
 
 const inside = (text: string) => text.replace(/\r?\n/g, "\n  ");
 
+function renderRecording({ of, since, until, upTo, path, frames }: Recording): string {
+  const clock = (at: number) => formatClock(at, undefined, true);
+  const when = until ? `from ${clock(since)} until ${clock(until)}, no longer recorded` : `since ${clock(since)}${upTo ? `, written up to ${clock(upTo)}` : ""}`;
+  const size = frames ? `, in frames of ${frames.width} × ${frames.height}, at most ${frames.atMostPerSecond} a second` : "";
+  return `Its ${of} ${when}${size}: ${path}`;
+}
+
 function renderHappened({ kind, at, person, fromMe, text = "", changed }: Happened): string {
   const who = fromMe ? "You" : (person?.name ?? person?.address ?? "Someone");
   const what =
@@ -529,9 +535,9 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
     ...(since ? [`Since you last looked (${since.count}${since.count > since.newest.length ? `; here are the newest ${since.newest.length}, the others are in gw_events` : ""}):`, ...since.newest.map(renderHappened)] : []),
     `New events (${wake.events.length}):`,
     ...wake.events.map((event) => renderEvent(event, place.kind === "call")),
-    ...(scene?.picture ? [callPictureLine(scene.picture)] : []),
+    ...(scene?.pictures ?? []).map((picture) => callPictureLine(picture)),
     ...(scene?.noPicture ? [`No picture of the call: ${scene.noPicture}`] : []),
-    ...(scene?.recordings ?? []).map(({ of, since, until, path }) => `Its ${of} ${until ? "from" : "since"} ${formatClock(since, undefined, true)}${until ? ` until ${formatClock(until, undefined, true)}, no longer recorded` : ""}: ${path}`),
+    ...(scene?.recordings ?? []).map(renderRecording),
     ...renderOwnMessages(wake.receipts),
     ...renderChildren(children, "Your children working for this place"),
     ...renderCommands(commands),

@@ -44,7 +44,13 @@ const floats = async (stream) => {
   const small = await documentPictureInPicture.requestWindow({ height: 489, width: 300 });
   small.document.body.append(...document.querySelectorAll("[data-participant-id]"));
 };
-el("share").onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then((s) => ((fake.shared = s), floats(s)), (e) => (fake.failed = String(e)));
+const video = (tile, stream) => { const shown = Object.assign(document.createElement("video"), { muted: true, autoplay: true, srcObject: stream }); shown.style.width = "480px"; tile.append(shown); return shown.play(); };
+const tile = (device, inner) => { const shown = document.createElement("div"); shown.dataset.participantId = "spaces/x/devices/" + device; shown.innerHTML = inner; el("call").prepend(shown); return shown; };
+el("share").onclick = () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then((s) => ((fake.shared = s), video(tile(8, "<i>open_in_full</i><span>Presentation (You)</span>"), s), floats(s)), (e) => (fake.failed = String(e)));
+const paper = (width, height) => { const canvas = Object.assign(document.createElement("canvas"), { width, height }); return { canvas, stream: canvas.captureStream(10), draw: (background, text) => { const c = canvas.getContext("2d"); c.fillStyle = background; c.fillRect(0, 0, width, height); c.fillStyle = "#14283d"; c.font = "40px sans-serif"; c.fillText(text, 40, 100); } }; };
+fake.presents = (text, background = "#f6f9fb") => { if (!fake.screen) { fake.screen = paper(1918, 992); fake.screen.draw(background, text); video(tile(9, '<i>open_in_full</i><button aria-label="More options for Ann Lee"><i>more_vert</i></button>'), fake.screen.stream); } fake.screen.draw(background, text); };
+fake.camera = (background) => { if (!fake.face) { fake.face = paper(640, 360); fake.face.draw(background, ""); video(document.querySelector('[data-participant-id$="/2"]'), fake.face.stream); } fake.face.draw(background, ""); };
+fake.selfView = () => navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => video(tile(5, ""), stream));
 el("chatbutton").onclick = () => shown("chat", true);
 fake.row = (text) => { const row = document.createElement("div"); row.dataset.messageId = "spaces/x/messages/" + ++fake.rows; row.innerText = text; const pin = document.createElement("button"); pin.textContent = "Pin message"; row.append(pin); el("rows").append(row); };
 el("send").onclick = () => { if (fake.deafChat) return; const box = document.querySelector("textarea"); const text = box.value; box.value = ""; setTimeout(() => { fake.row(text); const row = el("rows").lastChild; setTimeout(() => (row.dataset.messageId += "-by-the-server"), 200); }, 50); };

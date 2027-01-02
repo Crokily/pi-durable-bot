@@ -73,6 +73,11 @@ async function until<T>(what: () => T | undefined | false | Promise<T | undefine
 
 const inPage = async (channel: ChannelAdapter, expression: string) => ((await channel.call("Runtime.evaluate", { expression, returnByValue: true })) as { result: { value?: unknown } }).result.value;
 const kept = () => (existsSync(join(dir, "files")) ? (readdirSync(join(dir, "files", "tmp", "calls"), { recursive: true }) as string[]).filter((name) => /\.\w+$/.test(name)) : []);
+const wholeBoxes = (bytes: Buffer) => {
+  let at = 0;
+  while (at + 8 <= bytes.length && bytes.readUInt32BE(at) >= 8) at += bytes.readUInt32BE(at);
+  return at === bytes.length;
+};
 const said = (text: string) => happened.find((each) => (each.kind === "message" || each.kind === "edit") && !each.fromMe && each.text === text);
 
 function tone(): Buffer {
@@ -133,9 +138,10 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(await channel.call("present", { file: shown })).toMatchObject({ done: true, title: "The plan", text: "Twenty thousand" });
     expect(await inPage(channel, "potsSeat.sharing()")).toBe(true);
 
-    const scene = await channel.live!.scene(place);
-    expect(scene).toMatchObject({ inside: true, people: ["Ann Lee"] });
-    expect(readFileSync(scene!.picture!).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    await until(() => inPage(channel, "potsSite.parts().length === 1"));
+    await sleep(1_500);
+    expect(await channel.live!.scene(place)).toMatchObject({ inside: true, people: ["Ann Lee"], pictures: [] });
+    expect(happened.filter((each) => each.text?.startsWith("New on screen"))).toEqual([]);
     await until(async () => (await channel.live!.scene(place))!.recordings.find((each) => each.of === "sound" && existsSync(each.path)));
     expect(happened.filter((each) => each.text?.includes("second line"))).toEqual([]);
     await channel.call("leave", {});
@@ -463,7 +469,7 @@ process.stdout.write(wav);`,
   test.skipIf(process.platform === "win32")("nothing of one call reaches the next: not what still waits to be said or typed, and not its picture", async () => {
     useMeetScript();
     const ready = join(dir, "ready");
-    const channel = await open({ voice: `while [ ! -f '${ready}' ]; do sleep 0.05; done; ${TONE}` });
+    const channel = await open({ voice: `while [ ! -f '${ready}' ]; do sleep 0.05; done; ${TONE}`, wakePictures: "page" });
     const first = await join_(channel, "aaa-aaaa-aaa");
     await inPage(channel, "fake.shows('A slide for the first call')");
     const picture = await channel.live!.scene(first.place);
@@ -472,7 +478,7 @@ process.stdout.write(wav);`,
     const { place } = await join_(channel, "bbb-bbbb-bbb");
     const next = await channel.live!.scene(place);
     writeFileSync(ready, "");
-    const bytes = (scene: typeof next) => Buffer.from(channel.live!.picture(scene!.picture!) ?? readFileSync(scene!.picture!));
+    const bytes = (scene: typeof next) => Buffer.from(channel.live!.picture(scene!.pictures[0]!.picture) ?? readFileSync(scene!.pictures[0]!.picture));
     expect(bytes(next).equals(bytes(picture))).toBe(false);
     await sleep(2_500);
     expect(await inPage(channel, "potsSeat.log.filter((x) => x.e === 'saying').length")).toBe(0);
@@ -552,6 +558,10 @@ process.stdout.write(wav);`,
     const channel = await open();
     const { place } = await join_(channel);
     await until(async () => (await channel.live!.scene(place))!.recordings.length === 2, 40_000);
+    const recording = await until(async () => (await channel.live!.scene(place))!.recordings.find((each) => each.of === "picture" && each.upTo! > each.since));
+    expect(wholeBoxes(readFileSync(recording.path))).toBe(true);
+    const { width, height, atMostPerSecond } = recording.frames!;
+    expect({ width: width > 0 && width <= 1280, height: height > 0 && height <= 800, atMostPerSecond }).toEqual({ width: true, height: true, atMostPerSecond: 1 });
     await inPage(channel, "fake.comes(3, 'Bo Chan')");
     await until(() => happened.find((each) => each.kind === "join" && each.person?.name === "Bo Chan"));
     await inPage(channel, "fake.announces('Bo Chan started presenting')");
@@ -710,7 +720,7 @@ process.stdout.write(wav);`,
     await channel.call("present", { screen: true });
     await until(() => inPage(channel, "!!fake.shared"));
     await sleep(1_000);
-    expect(await inPage(channel, "document.querySelectorAll('[data-participant-id]').length")).toBe(2);
+    expect(await inPage(channel, "document.querySelectorAll('[data-participant-id]').length")).toBe(3);
   });
 
   test("Chrome is slow to take the page that the bot shows: nobody is asked to choose, and it comes on show", async () => {
@@ -771,15 +781,19 @@ process.stdout.write(wav);`,
     await until(async () => (await channel.live!.scene(place))!.recordings.length === 2, 40_000);
     await channel.call("record", { on: false });
     const before = kept();
-    await inPage(channel, "fake.shows('Something private'), (() => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); o.stop(c.currentTime + 2); })(), fake.says(2, 'Nova what do you think of this private slide'), 1");
+    await inPage(channel, "fake.presents('Something private'), (() => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); o.stop(c.currentTime + 2); })(), fake.says(2, 'Nova what do you think of this private slide'), 1");
     await until(() => happened.find((each) => each.text?.endsWith("Second ear: checked")), 30_000);
+    await until(() => happened.find((each) => each.text === "New on screen: what Ann Lee presents"));
     const scene = await channel.live!.scene(place);
-    expect(scene).toMatchObject({ inside: true, recordings: [], picture: expect.stringMatching(/^now-[\d-]+\.jpg$/) });
-    expect(channel.live!.picture(scene!.picture!)!.length).toBeGreaterThan(1_000);
-    expect(await channel.call("look", {})).toMatchObject({ note: expect.stringContaining("no picture of this call is kept now") });
+    expect(scene).toMatchObject({ inside: true, recordings: [], pictures: [{ of: "what Ann Lee presents", picture: expect.stringMatching(/^now-[\d-]+\.jpg$/) }] });
+    expect(channel.live!.picture(scene!.pictures[0]!.picture)!.length).toBeGreaterThan(1_000);
+    const looked = (await channel.call("look", {})) as { pictures: string[] };
+    expect(looked.pictures).toEqual([expect.stringMatching(/^The call right now: now-[\d-]+\.jpg \(no file/), expect.stringMatching(/^On screen now, what Ann Lee presents: now-[\d-]+\.jpg \(no file/)]);
+    const names = looked.pictures.map((line) => /: (now-[\d-]+\.jpg)/.exec(line)![1]!);
+    expect(names.map((name) => channel.live!.picture(name)!.length > 1_000)).toEqual([true, true]);
     await channel.call("leave", {});
     expect(kept()).toEqual(before);
-    expect(channel.live!.picture(scene!.picture!)).toBeUndefined();
+    expect([scene!.pictures[0]!.picture, ...names].map((name) => channel.live!.picture(name))).toEqual([undefined, undefined, undefined]);
   });
 
   test("what the second ear still works on when the bot leaves reaches the bot", async () => {
@@ -815,27 +829,85 @@ process.stdout.write(wav);`,
     await until(() => happened.find((each) => /^Nobody has said or typed anything in the call for \d+ minutes/.test(each.text ?? "")));
   });
 
-  test("each wake has a picture of the call as it is then, also when only a small number in it changed", async () => {
+  test("the way of today: each wake has a picture of the call as it is then, also when only a small number in it changed", async () => {
     useMeetScript();
-    const channel = await open();
+    const channel = await open({ wakePictures: "page" });
     const { place } = await join_(channel);
     const bytes: Buffer[] = [];
     for (const total of ["21,000", "20,000"]) {
       await inPage(channel, `fake.shows('<span style="font-size:12px">Total: ${total}</span>')`);
       await sleep(3_100);
-      bytes.push(readFileSync((await channel.live!.scene(place))!.picture!));
+      bytes.push(readFileSync((await channel.live!.scene(place))!.pictures[0]!.picture));
     }
     expect(bytes[0]!.equals(bytes[1]!)).toBe(false);
   });
 
-  test("a wake shows a large window 1280 wide, and look as large as it is", async () => {
+  test("the way of today: a wake and look show a large window 1280 wide", async () => {
+    useMeetScript();
+    const channel = await open({ wakePictures: "page" });
+    const { place } = await join_(channel);
+    await channel.call("Emulation.setDeviceMetricsOverride", { width: 1_280, height: 720, deviceScaleFactor: 2, mobile: false });
+    const looked = (await channel.call("look", {})) as { pictures: string[] };
+    expect(imageSize(readFileSync(/: (.+\.jpg)$/.exec(looked.pictures[0]!)![1]!))).toEqual({ width: 1_280, height: 720 });
+    expect(imageSize(readFileSync((await channel.live!.scene(place))!.pictures[0]!.picture))).toEqual({ width: 1_280, height: 720 });
+  });
+
+  test("a wake brings the newest picture of what someone presents and of someone's camera once, at most 848 wide, and none while nothing there is new; look gives the page 1280 wide and what is presented as large as it comes", async () => {
     useMeetScript();
     const channel = await open();
     const { place } = await join_(channel);
-    await channel.call("Emulation.setDeviceMetricsOverride", { width: 1_280, height: 720, deviceScaleFactor: 2, mobile: false });
-    const looked = (await channel.call("look", {})) as { picture: string };
-    expect(imageSize(readFileSync(looked.picture))).toEqual({ width: 2_560, height: 1_440 });
-    expect(imageSize(readFileSync((await channel.live!.scene(place))!.picture!))).toEqual({ width: 1_280, height: 720 });
+    const wide = (await inPage(channel, "innerWidth")) as number;
+    const news = () => happened.filter((each) => each.text?.startsWith("New on screen: "));
+    const pictures = async () => (await channel.live!.scene(place))!.pictures.map(({ of, picture }) => ({ of, size: imageSize(readFileSync(picture)), bytes: readFileSync(picture) }));
+    await inPage(channel, "fake.presents('Build status'), fake.camera('#336699'), 1");
+    await until(() => news().length === 2);
+    expect(news()).toMatchObject([{ kind: "system", past: true }, { kind: "system", past: true }]);
+    expect(new Set(news().map(({ text }) => text))).toEqual(new Set(["New on screen: what Ann Lee presents", "New on screen: Ann Lee's camera"]));
+    const first = await pictures();
+    expect(first.map(({ of, size }) => ({ of, size }))).toEqual([
+      { of: "what Ann Lee presents", size: { width: 848, height: 439 } },
+      { of: "Ann Lee's camera", size: { width: 640, height: 360 } },
+    ]);
+    expect(await pictures()).toEqual([]);
+    const looked = (await channel.call("look", {})) as { pictures: string[] };
+    expect(looked.pictures.map((line) => imageSize(readFileSync(/: (.+?\.jpg)/.exec(line)![1]!))?.width)).toEqual([1_280, 1_918, 640]);
+    await inPage(channel, "fake.presents('Test results', '#ffedd9'), fake.camera('#336699'), 1");
+    await until(() => news().length === 3);
+    expect(news()[2]!.text).toMatch(/^New on screen: what Ann Lee presents, after it moved from /);
+    const flipped = await pictures();
+    expect(flipped.map(({ of }) => of)).toEqual(["what Ann Lee presents"]);
+    expect(flipped[0]!.bytes.equals(first[0]!.bytes)).toBe(false);
+    await inPage(channel, "fake.camera('#cc3300'), 1");
+    await until(() => news().length === 4);
+    expect((await pictures()).map(({ of }) => of)).toEqual(["Ann Lee's camera"]);
+    await channel.call("Emulation.clearDeviceMetricsOverride", {});
+    expect(await inPage(channel, "innerWidth")).toBe(wide / 2);
+  });
+
+  test("the bot's own picture is not new on screen, also before the page marks it as the bot's", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    await inPage(channel, "fake.selfView(), 1");
+    await until(() => inPage(channel, "potsSite.parts().length === 1"));
+    await sleep(2_500);
+    expect(happened.filter((each) => each.text?.startsWith("New on screen"))).toEqual([]);
+    expect((await channel.live!.scene(place))!.pictures).toEqual([]);
+  });
+
+  test("Pots comes back to a call whose page has the scripts of an older Pots: a wake brings what is new on screen again, and look gives what is shown", async () => {
+    useMeetScript();
+    const before = await open();
+    const { place } = await join_(before);
+    await inPage(before, "potsSeat.shown?.stop(), delete potsSeat.shown, delete potsSeat.pictures, delete potsSeat.mine, delete potsSite.parts, 1");
+    await before.stop();
+    channels = [];
+    const after = await open();
+    await inPage(after, "fake.presents('Build status'), 1");
+    await until(() => happened.find((each) => each.text === "New on screen: what Ann Lee presents"));
+    expect((await after.live!.scene(place))!.pictures.map(({ of }) => of)).toEqual(["what Ann Lee presents"]);
+    const looked = (await after.call("look", {})) as { pictures: string[] };
+    expect(looked.pictures.map((line) => line.replace(/: .*/, ""))).toEqual(["The call right now", "On screen now, what Ann Lee presents"]);
   });
 
   test("its picture is the bot's to move or to draw, until it is done with its work; a drawing that fails gives the usual one back", async () => {
@@ -966,7 +1038,9 @@ process.stdout.write(wav);`,
       await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE text = 'You came into the call.'").length === 1, { timeout: 40_000, what: "the bot in the call" });
 
       await call("record", { on: false });
-      await call("Runtime.evaluate", { expression: "fake.shows('Something private'), fake.says(2, 'what is on this slide'), 1" });
+      await call("Runtime.evaluate", { expression: "fake.presents('Something private'), 1" });
+      await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE text = 'New on screen: what Ann Lee presents'").length === 1, { what: "the slide in the log" });
+      await call("Runtime.evaluate", { expression: "fake.says(2, 'what is on this slide'), 1" });
       const inCall = await about("what is on this slide");
       expect({ thinking: inCall.thinking, pictures: inCall.messages.at(-1)!.images }).toEqual({ thinking: "low", pictures: 1 });
       const doing = async () => (await call("Runtime.evaluate", { expression: "potsSeat.now().doing" })).result.value;
@@ -974,7 +1048,7 @@ process.stdout.write(wav);`,
       await sleep(1_500);
       expect(await doing()).toBe("works");
       await waitFor(async () => (await doing()) === "rests", { what: "the end of its work" });
-      expect(lastUser(inCall)).toMatch(/The call right now: now-[\d-]+\.jpg \(no file/);
+      expect(lastUser(inCall)).toMatch(/New on screen, what Ann Lee presents: now-[\d-]+\.jpg \(no file/);
       expect(gateway.query("SELECT 1 FROM pi_entries WHERE record LIKE '%/9j/%'")).toEqual([]);
 
       gateway.say("dm-alice", "alice", "and the contract?");

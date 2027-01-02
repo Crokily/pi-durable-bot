@@ -146,7 +146,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 长一点的活不会耽误它说话。用 `task` 工具，bot 会启动**子 agent**（children）：在后台干活的 agent，有 `read`、`write`、`edit`、`bash`、`grep`、`find`、`screen`、`codemode` 和 `task`，没有渠道动作，按 bot 给它写的任务说明干活。bot 先回复对方，把活交给子 agent，然后空出来接下一条消息。它自己在跑一条很长的命令时，人发来的消息也能送到它那里：10 秒后，命令转到后台继续跑，跑完了 bot 会知道。
 
-它像一个 [pi](https://github.com/earendil-works/pi) 会话那样工作：和 pi 从同样的地方读 `AGENTS.md`、加载 [Agent Skills](https://agentskills.io)，所以你给 pi 的 skill，bot 也能用。截图和照片会像在 pi 里一样，缩到适合模型的大小。
+它像一个 [pi](https://github.com/earendil-works/pi) 会话那样工作：和 pi 从同样的地方读 `AGENTS.md`、加载 [Agent Skills](https://agentskills.io)，所以你给 pi 的 skill，bot 也能用。截图和照片会像在 pi 里一样，缩到适合模型的大小。过一阵，较早的图会离开它的上下文，文件还留在原处。
 
 详见 [docs/helpers.md](docs/helpers.md)（英文）：子 agent 留下什么、汇报什么，子 agent 再开子 agent，`wait`，以及 bot 怎么给每个子 agent 选模型。
 

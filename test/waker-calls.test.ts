@@ -49,7 +49,7 @@ describe("a live call", () => {
   });
 
   it.effect("the wake has who is in the call, and all that happened there since the last one, in one line of time", () => {
-    const scene: Scene = { inside: true, people: ["Ann"], sends: "said aloud", recordings: [] };
+    const scene: Scene = { inside: true, people: ["Ann"], sends: "said aloud", pictures: [], recordings: [] };
     return inCall(
       { judge: answers(YES, NO) },
       (recorder) =>

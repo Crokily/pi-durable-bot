@@ -3,7 +3,9 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { Console, Effect, Option } from "effect";
 import { Command, Flag, Prompt } from "effect/cli";
-import { runningGateway } from "../core/home.ts";
+import { COUNT_ABOUT, countSetting, lastCountDay } from "../core/count.ts";
+import { POTS_HOME, runningGateway } from "../core/home.ts";
+import { SETTINGS_FILE } from "../pages/settings.ts";
 import { findShell } from "../windows/admin.ts";
 import { checkJudge, checkModel, confirmWords, setUpModel } from "./ai.ts";
 import { firstWake, idFor, makerOf, nameProblem } from "../bot/new-bot.ts";
@@ -63,6 +65,7 @@ export const initCommand = Command.make(
       if (Option.isSome(input.name)) yield* named(input.name.value).pipe(Effect.mapError(userError));
 
       yield* Console.log(w.intro);
+      if (countSetting(SETTINGS_FILE).on && lastCountDay(POTS_HOME) === undefined) yield* Console.log(w.countNotice(COUNT_ABOUT, SETTINGS_FILE));
       yield* failIfNodeMisreads;
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
       yield* takeProxy(interactive && !input.yes && !input.link);

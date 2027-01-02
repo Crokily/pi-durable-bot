@@ -18,7 +18,7 @@ import { TIME_SCALE } from "./core/time.ts";
 import { VERSION } from "./core/version.ts";
 import { PageHost } from "./pages/host.ts";
 import { openSetupStore } from "./pages/setup-store.ts";
-import { readSettings, SETTINGS_FILE } from "./pages/settings.ts";
+import { SETTINGS_FILE } from "./pages/settings.ts";
 import type { WindowsLock } from "./windows/lock.ts";
 import { potsCmd } from "./windows/pots-cmd.ts";
 import type { PotsVnc } from "./windows/ultravnc.ts";
@@ -85,7 +85,7 @@ export async function runGateway(): Promise<void> {
   const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number; restarts: number; failedAt?: number }>();
   const ending = new Map<string, Promise<void>>();
   const releases = new ReleaseWatch(log);
-  const count = new DailyCount({ home: POTS_HOME, on: () => readSettings().count !== false, print: log });
+  const count = new DailyCount({ home: POTS_HOME, settings: SETTINGS_FILE, print: log });
   const invalid = new Map<string, string>();
   const failed = new Map<string, { text: string | undefined; at: number; inUse?: Definition; restarts?: number }>();
   let scanning: Promise<void> = Promise.resolve();

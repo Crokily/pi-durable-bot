@@ -502,7 +502,7 @@ class MeetingChannel implements ChannelAdapter {
       const now = await tab.run<SeatNow>("potsSeat.now()");
       const wasIn = call.state === "in";
       room.people = now.people;
-      await tab.run(`Object.assign(potsSetup, ${JSON.stringify(await this.#setup())})`);
+      await this.#scriptsAgain(room).catch((error) => this.#env.log("the page's scripts did not run again", { error: String(error) }));
       await this.#read();
       if (this.#room !== room) return room;
       for (const id of Object.keys(call.spoken)) if (now.saying?.id !== id && !now.waiting.includes(id)) await this.#unsaid(call, id, "restart");
@@ -510,6 +510,12 @@ class MeetingChannel implements ChannelAdapter {
     }
     void this.#watch(room);
     return room;
+  }
+
+  async #scriptsAgain({ call, tab }: Room): Promise<void> {
+    const scripts = await siteScripts(this.#folder, new URL(call.url).hostname, await this.#setup());
+    await tab.run(scripts.source);
+    if (scripts.note) await this.#tell(call, `script:${call.epoch}`, scripts.note);
   }
 
   async #roomy(tab: Tab): Promise<void> {

@@ -28,7 +28,7 @@ Meet sends what someone presents at the size it has on the page. So the page of 
 
 What knows Google Meet's page is one plain script, [`kit/meeting/meet.google.com.js`](../kit/meeting/meet.google.com.js). When Meet changes, the bot can mend a copy of it in `meeting/` of its own folder. A script for another site goes there too, named after the site's host, such as `meeting/meet.example.com.js`. `join` reads it.
 
-It runs in the page before the page's own scripts, after [`seat.js`](../kit/meeting/seat.js), which gives the page the bot's microphone and picture. It must set `window.potsSite` to an object with these functions. Those that press something return `{done: true}`, or `{done: false, why, buttons}`.
+It runs in the page before the page's own scripts, after [`seat.js`](../kit/meeting/seat.js), which gives the page the bot's microphone and picture. Pots runs it again when it comes back to a call it is in, such as after an update. Then `window.potsSite` is already there: the script gives it only what reads the page, such as a newer `parts()`, and sets up nothing a second time. It must set `window.potsSite` to an object with these functions. Those that press something return `{done: true}`, or `{done: false, why, buttons}`.
 
 | Function | Does |
 |---|---|

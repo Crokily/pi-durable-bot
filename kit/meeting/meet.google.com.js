@@ -2,7 +2,7 @@
 // buttons as actions. Pots opens the page with ?hl=en, so its words are English for every account. A bot may keep its
 // own copy in its folder (meeting/meet.google.com.js); docs/meetings.md says what a script for a site must do.
 (() => {
-  if (window.potsSite || window.top !== window) return;
+  if (window.top !== window) return;
   const seat = window.potsSeat;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const until = async (what, ms = 5_000, step = 60) => {
@@ -20,6 +20,31 @@
   const text = () => document.body?.innerText ?? "";
   const page = () => text().replace(/\n+/g, " | ").slice(0, 500);
   const escaped = (label) => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const device = (path) => (path || "").split("/").pop();
+  const presents = (tile) => icons(tile).includes("open_in_full") || /\bpresentation\b/i.test(tile.innerText);
+
+  // What the others show: each presentation, and the camera of each other person, with the video of it. Each tile is
+  // taken as it is now, and the name of what someone presents is only in the labels of its buttons.
+  const owner = (tile) => [...tile.querySelectorAll("[aria-label]")].map((e) => /^More options for (.+)$/.exec(e.getAttribute("aria-label"))?.[1]).find(Boolean) ?? "";
+  const parts = () => {
+    const people = window.potsSite.people();
+    const mine = people.find((person) => person.me)?.id;
+    const found = new Map();
+    for (const video of document.querySelectorAll("video")) {
+      if (!seen(video) || !video.videoWidth) continue;
+      const nearest = video.closest("[data-participant-id]");
+      let shown = nearest;
+      while (shown && !presents(shown)) shown = shown.parentElement?.closest("[data-participant-id]");
+      const tile = shown ?? nearest;
+      const id = tile && device(tile.getAttribute("data-participant-id"));
+      if (!id || id === mine || (found.get(id)?.video.videoWidth ?? 0) >= video.videoWidth) continue;
+      found.set(id, { id, kind: shown ? "presentation" : "camera", name: (shown ? "" : people.find((person) => person.id === id)?.name) || owner(tile), video });
+    }
+    return [...found.values()];
+  };
+  // Pots runs this again when it comes back to a call it is in, also a newer Pots: what only reads the page is new then,
+  // and what the page was given when the bot came in stays.
+  if (window.potsSite) return void (window.potsSite.parts = parts);
 
   // ---- What is said: the captions as they come over the page's data channel.
   const fields = (bytes) => {
@@ -63,7 +88,6 @@
     const zipped = field(message, 2);
     return inner(zipped instanceof Uint8Array ? fields(await unzipped(zipped)) : inner(message, 1), 1);
   };
-  const device = (path) => (path || "").split("/").pop();
   let reading = Promise.resolve();
   // Meet also sends the language and its settings here, in up to 28 bytes.
   const WITHOUT_WORDS = 64;
@@ -250,7 +274,7 @@
       const marks = icons(tile);
       const lines = tile.innerText.split("\n").map((line) => line.trim()).filter((line) => line && !marks.includes(line));
       if (marks.includes("visual_effects")) mine = id;
-      if (marks.includes("open_in_full") || lines.some((line) => /\bpresentation\b/i.test(line))) presentations.add(id);
+      if (presents(tile)) presentations.add(id);
       tiles.set(id, tiles.get(id) || lines[0] || "");
     }
     for (const id of presentations) known.delete(id);
@@ -258,23 +282,6 @@
     const total = inside() - [...tiles.keys()].filter((id) => presentations.has(id)).length;
     for (const [id, { at }] of [...known].sort(([, a], [, b]) => a.at - b.at)) if (at < now && known.size > total) known.delete(id);
     return [...known].filter(([, { name, since }]) => name || now - since > 5_000).map(([id, { name }]) => ({ id, name, me: id === mine }));
-  };
-  // What the others show: each presentation, and the camera of each other person, with the video of it. The name of
-  // what someone presents is only in the labels of its buttons.
-  const owner = (tile) => [...tile.querySelectorAll("[aria-label]")].map((e) => /^More options for (.+)$/.exec(e.getAttribute("aria-label"))?.[1]).find(Boolean) ?? "";
-  const parts = () => {
-    const found = new Map();
-    for (const video of document.querySelectorAll("video")) {
-      if (!seen(video) || !video.videoWidth) continue;
-      const nearest = video.closest("[data-participant-id]");
-      let shown = nearest;
-      while (shown && !presentations.has(device(shown.getAttribute("data-participant-id")))) shown = shown.parentElement?.closest("[data-participant-id]");
-      const tile = shown ?? nearest;
-      const id = tile && device(tile.getAttribute("data-participant-id"));
-      if (!id || id === mine || (found.get(id)?.video.videoWidth ?? 0) >= video.videoWidth) continue;
-      found.set(id, { id, kind: shown ? "presentation" : "camera", name: (shown ? "" : known.get(id)?.name) || owner(tile), video });
-    }
-    return [...found.values()];
   };
   const buttons = () => [
     ...new Set(

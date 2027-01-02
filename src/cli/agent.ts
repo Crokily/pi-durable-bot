@@ -117,7 +117,7 @@ const children = Command.make(
   "children",
   {
     stop: Flag.String("stop").pipe(Flag.optional, Flag.withDescription("Stop the child with this ID, what it runs and the children it started. In a child's commands, only a child it started.")),
-    all: Flag.Boolean("stop-all").pipe(Flag.withDefault(false), Flag.withDescription("Stop every child; in a child's commands, every child it started.")),
+    all: Flag.Boolean("stop-all").pipe(Flag.withDefault(false), Flag.withDescription("Stop every child that works; in a child's commands, each of those it started.")),
     bot,
   },
   (input) =>

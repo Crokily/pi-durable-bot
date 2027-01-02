@@ -1,14 +1,15 @@
-import { createReadStream, readFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, nestedOf, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, Unclear } from "../../core/channel.ts";
-import { expandHome, writeState } from "../../core/env-file.ts";
+import { expandHome } from "../../core/env-file.ts";
 import { NoAnswer } from "../../core/not-connected.ts";
 import { Addresses, normal } from "./addresses.ts";
 import { Imsg, type ImsgMessage, type ImsgStatus } from "./imsg.ts";
+import { type Saved, StateFile } from "./state.ts";
 import { plainText } from "./text.ts";
 
 interface Raw {
@@ -63,7 +64,7 @@ export function imsgOf({ id, mac }: ChannelConfig): string {
 export class MacChannel extends Addresses implements ChannelAdapter {
   readonly me: PersonInfo;
   readonly #command: string;
-  readonly #stateFile: string;
+  readonly #stateFile: StateFile;
   #state: State | undefined;
   #imsg?: Imsg;
   #sink?: ChannelSink;
@@ -74,8 +75,8 @@ export class MacChannel extends Addresses implements ChannelAdapter {
     super(config.id);
     this.me = { address: `${config.id}:@me`, name: env.botName, bot: true };
     this.#command = imsgOf(config);
-    this.#stateFile = join(env.botDir, "channels", `${config.id}.json`);
-    this.#state = readState(this.#stateFile);
+    this.#stateFile = new StateFile(config.id, env);
+    this.#state = macState(this.#stateFile.saved);
   }
 
   async start(sink: ChannelSink): Promise<void> {
@@ -159,11 +160,7 @@ export class MacChannel extends Addresses implements ChannelAdapter {
 
   #save(change: Partial<State>): void {
     this.#state = { since: 0, first: 0, row: 0, ...this.#state, ...change };
-    try {
-      writeState(this.#stateFile, this.#state);
-    } catch (error) {
-      this.#sink?.log("iMessage state not written", { file: this.#stateFile, error: String(error) });
-    }
+    this.#stateFile.save(this.#state, this.#sink);
   }
 
   get #started(): Imsg {
@@ -279,10 +276,6 @@ export class MacChannel extends Addresses implements ChannelAdapter {
   }
 }
 
-function readState(file: string): State | undefined {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as State;
-  } catch {
-    return undefined;
-  }
+function macState({ since, first, row }: Saved): State | undefined {
+  return Number.isInteger(since) && Number.isInteger(first) && Number.isInteger(row) ? ({ since, first, row } as State) : undefined;
 }

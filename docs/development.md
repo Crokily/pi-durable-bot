@@ -3,39 +3,29 @@
 How pi-durable-bot is tested and checked, and how to see what a running bot did. For what the bot is and how the layers fit together, read the [README](../README.md) first.
 
 ```sh
-npm run check                              # type check, unused code and comments
+npm run check                              # type check, unused code, comments and more
 npx vitest run --changed origin/main       # the tests that import what you changed
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
-node scripts/changes.ts origin/main        # which jobs and TLA+ models CI runs for your change
+node scripts/changes.ts origin/main        # which tests, systems and TLA+ models CI runs for your change, and why
 npm test                                   # all tests: main runs them after each merge
 npm run tla                                # all TLA+ models: CI runs the ones your change touches
 ```
 
-`npm run check` runs `tsc --noEmit` and [knip](https://knip.dev). When knip reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
+When [knip](https://knip.dev), a step of `npm run check`, reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
 
-`scripts/docs.ts`, a step of `npm run check`, compares the READMEs and CHANGELOG.md with the commit your change starts from. README.zh-CN.md and README.pt-BR.md have the lines of README.md in the same order, so a line that changes there changes in each of them.
-
-`scripts/time-limits.ts`, a step of `npm run check`, reads the code of the channels and `src/core/`, where a request goes through `src/core/request.ts` with a time limit. It does not see the requests that a chat app's SDK makes: give the SDK a limit of its own.
+A chat app's SDK makes requests of its own, not through `src/core/request.ts`: give it a time limit too.
 
 `docs/install.md` and `docs/handbook/` are also the pages of [pots.sh/docs](https://pots.sh/docs): [pots-site](https://github.com/Crokily/pots-site) takes them from main within the hour. A new page, or a new heading for one of the computers in `docs/install.md`, needs a line in its `content/docs.json` too.
 
-The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, a step of `npm run check`, fails on any other comment, and on a file it cannot parse. A link is an `http` or `https` address on a host name: not an IP address, localhost or an example name such as example.com. A license header at the top of a file passes, and so does a directive that TypeScript or a source map reads (`// @ts-expect-error`, `/// <reference types="node" />`, `//# sourceMappingURL=…`). An exception goes on the comment's first line, with a real expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`; it fails once that date has passed, even when it holds a link.
-
 Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI (`mode=full` below).
 
-A pull request waits for `npm run check` and the tests related to it, on Linux and Windows (`.github/workflows/ci.yml`), and for TLC on the models it touches. It also waits for them on macOS when it changes a file that `scripts/changes.ts` takes for Mac code. A file other than Markdown counts when its path has `mac`, `macos` or `imsg` as a word, as `src/macos/lock.ts`, `src/channels/imessage/mac.ts` and `test/imessage-mac.test.ts` do. `imsg` is the program that iMessage on a Mac runs. A file other than Markdown also counts when it names `darwin` before or after the change, even if the changed lines do not, as for a systemd line of `src/cli/service.ts`. In `package-lock.json`, only a changed line that names `darwin` counts. Related are the test files that changed and those that import what changed, as `--changed` finds them, and for a change in `skills/` or `pi-package/` also the two tests that read the skills. When there are none, as for `src/bot/bot.ts` alone, all tests run. Documentation and media that no code reads run no tests.
-
-Vitest does not see that a test starts `pots` or reads a file, so the related tests can miss a fault that another test finds. A pull request that does not wait for macOS misses a fault that only macOS shows. After each merge, main runs all tests on the three systems and the real installs. Nobody waits for that run. While one goes on, only the newest merge waits for the next, so a fault usually shows there within two hours.
-
-A pull request does not run the real installs. When a change can affect packaging, install, update or service startup, run them before you merge. The branch must be on GitHub:
+When a change can affect packaging, install, update or service startup, run the real installs before you merge. The branch must be on GitHub:
 
 ```sh
 gh workflow run ci.yml --ref <branch> -f mode=install  # install, start, update and remove on the three systems
 gh workflow run ci.yml --ref <branch> -f mode=full     # all checks, tests, real installs and TLA+ models
 ```
-
-On Linux, `fails-on-base` compares the cases Vitest collects at the merge base and at `HEAD`. It runs each new case, and each case that was skipped there and runs now, on the old code with its own dependencies and this change's tests and test helpers. A case that skips itself while it runs (`skip()`) counts as skipped there when its test file changes. The job summary and the artifact `fails-on-base` give each result; the job does not fail for them. A test of a fix should fail on the old code. When a new case passes, is skipped or has no result there, say why in the pull request: the reviewer checks each one. A test whose file does not load because the module it tests is new is expected. Cases with the same title in one suite, such as the rows of an `it.each`, run together, and the report cannot tell their results apart: give each a distinct title.
 
 When a test fails in CI, try it on that system before you rerun CI:
 
@@ -47,7 +37,7 @@ Use an exact repository path. Add `-f ref=<branch, tag or full SHA>` to test ano
 
 To try the install on your computer, run `node scripts/install-test.ts --foreground`. It runs `pots start` instead of the service, with folders of its own.
 
-`npm run build` compiles `src/` to `dist/`, then `scripts/bundle.ts` packs `dist/cli/` with what it imports into a few files, because Node.js loads each file as a module of its own, and the hundreds of files that a `pots` command came to took over a second on Linux and seconds on Windows. pi's packages and the gateway (`dist/main.js`) stay files of their own: pi finds parts of itself by path. So a `pots` command that does not need pi imports it with `import()` where it is used; `test/bundle.test.ts` counts the files that some commands read. The licenses of the packages in the bundle go into `dist/cli/LICENSES.txt`; the build fails when `scripts/licenses.ts` does not know a package's license, or when no license or notice file in the package's folder has the word "copyright" and the phrases that `scripts/licenses.ts` expects for that license.
+`npm run build` compiles `src/` to `dist/`, then packs `dist/cli/` with what it imports into a few files, because Node.js loads each file as a module of its own, and the hundreds of files that a `pots` command came to took over a second on Linux and seconds on Windows. pi's packages and the gateway (`dist/main.js`) stay files of their own: pi finds parts of itself by path. So a `pots` command that does not need pi imports it with `import()` where it is used; `test/bundle.test.ts` counts the files that some commands read.
 
 Dependencies are pinned to exact versions. Dependabot (`.github/dependabot.yml`) opens pull requests for new versions, and CI tests them.
 
@@ -85,7 +75,7 @@ TLA2TOOLS=~/opt/tla/tla2tools.jar npm run tla
 npm run tla -- Inbox      # one model
 ```
 
-Name each source file by its repository path in the `.tla` that models it. If you change the source, update each model that names it. A `.cfg` change runs TLC but does not change the model. If the models still hold, add a line of text to the pull request's description, not in code or an HTML comment, with the exact path and the reason, as the error of the `Spec` check shows. The reviewer judges the reason.
+Name each source file by its repository path in the `.tla` that models it. If you change the source, update each model that names it. If the models still hold, add a line of text to the pull request's description, not in code or an HTML comment, with the exact path and the reason, as the error of the `Spec` check shows. The reviewer judges the reason.
 
 ```text
 Spec-unchanged: src/gateway/waker.ts: The log line does not change the deadline.
@@ -129,13 +119,11 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 
 ## Releases
 
-A stable version goes out from a commit of main whose experimental build (below) has run for a while without trouble. The version of an experimental build ends in its commit, such as `.gea7cc93`. Main keeps taking pull requests while the release goes out.
+A stable version goes out from a commit of main whose experimental build, on npm's `next`, has run for a while without trouble. The version of an experimental build ends in its commit, such as `.gea7cc93`. Main keeps taking pull requests while the release goes out.
 
-1. Check out that commit: `git switch --detach <commit>`. Its CI run after the merge passed all tests and the real installs on the three systems, and `release.yml` checks that run again. A merge whose run a newer merge took the place of has neither that run nor an experimental build, so it does not go out. `mode=full` (above) on a branch at it tests it, but makes no experimental build. Only 0.9.17 may go out from such a commit, `30db2860`: it was chosen before the experimental builds began.
+1. Check out that commit: `git switch --detach <commit>`.
 2. Add the new version's section to [CHANGELOG.md](../CHANGELOG.md): `## 0.3.0 (2026-10-29)`, then what was added, changed and fixed, in words a user understands. Commit it.
 3. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
 4. Merge the tag into main as it is on GitHub, and push both together: `git fetch origin main && git switch --detach FETCH_HEAD && git merge --no-edit v0.3.0 && git push --atomic origin HEAD:main v0.3.0`. When main has not moved, the merge is a fast-forward. When main moved after the fetch, nothing is pushed: do this step again.
 
-The tag starts `.github/workflows/release.yml`. It checks that the tagged commit changes only CHANGELOG.md and the version since a commit of main whose run passed all tests and real installs. Then it packs that commit, installs the package as a user gets it, and publishes it, without the tests again. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.
-
-After each run of `ci.yml` on main that passes, `release.yml` publishes the same commit to npm's `next` as an experimental build, without a version commit, a tag or a GitHub release. Its version is the next patch version, the number of commits up to it and the commit, such as `0.9.17-next.628.gea7cc93` (`scripts/next-version.ts`). A run of a commit older than the build on `next`, such as one run again, publishes nothing, and neither does a run by hand. One run waits in the group `release-next`, and a newer one takes its place. A Pots on an experimental build follows `next`: `pots update next` moves to it, `pots update stable` back.
+The tag starts the Release workflow, which checks the commit and publishes it, or says why it does not. After a failure, use Re-run failed jobs.

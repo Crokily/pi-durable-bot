@@ -1,12 +1,13 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { askGatewayToStop } from "../src/cli/service.ts";
+import { ownTempFolder } from "./checks.ts";
 import { coworker, startFakeModel } from "../test/support/fake-model.ts";
 
 const mode = process.argv[2] === "--system" ? "system" : process.argv[2] === "--foreground" ? "foreground" : "service";
@@ -21,7 +22,7 @@ function fail(message: string): never {
 if (mode !== "foreground" && !process.env.CI) fail("this installs a service and writes ~/.pi/agent/models.json, so it runs only where CI is set; use --foreground");
 if (mode === "system" && process.platform !== "linux") fail("--system is for Linux");
 
-const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "pots-install-"));
+const work = ownTempFolder("pots-install-");
 const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
 delete env.POTS_HOME;
 delete env.PI_CODING_AGENT_DIR;

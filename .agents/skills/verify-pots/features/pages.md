@@ -13,6 +13,7 @@ For what does not fit in a chat message, the bot writes a web page in its `pages
 - `page-desktop` `pots page desktop --text [--input password|code|text] [--area x,y,w,h] [--minutes n]`, `--layout`.
 - `page-waits` a page or password link opened while its bot does not run waits for it.
 - `page-links` `pots page list`; `pots page unlink <ID or URL>` makes the link show Not found.
+- `page-language` the password and desktop pages speak English, Portuguese or Chinese: the cookie `pots_lang`, else the browser's languages.
 
 ## How to get to it (user POV)
 
@@ -34,14 +35,15 @@ Preconditions:
 - **A refused key.** With a model script that gives `{fail: {status: 401, message: "Incorrect API key"}}` when its second argument, the API key, has `wrong` in it, type such a key on the login page.
 - **pots login --link.** It waits past 120 seconds, so use the run's shell (README). With a `publicUrl` that has the port of the pages, first stop the gateway (`verify.ts gateway <id> stop`), as the command serves the page itself. Run `login --link`, open its link with the same journey, and the command ends after `Done` with what pi can use.
 - **Desktop.** Start a display of the run's own, with no password and on this computer only, with `Xvnc :<n> -geometry 1280x800 -localhost -rfbport <5900+n> -SecurityTypes None &`, and keep its PID. Add `"screen": {"DISPLAY": ":<n>"}, "vnc": {"port": <5900+n>}` to `<bot>/bot.json`. `verify.ts pots <id> page desktop --layout` shows 1280x800. Run `verify.ts pots <id> page desktop --text "Press Done when you see the desktop"`. The journey presses `Start`, sees the desktop, presses `Done`, then `Done, hand back`, and sees `Handed back to Coworker`. `bot_desktop_links` has the link ended, and the bot's next wake has the note. Kill the Xvnc PID at the end.
-- **Another VNC server.** To see what Pots sends a VNC server that is not the computer's own: in a shell of the run, start `node .agents/skills/verify-pots/fixtures/vnc-server.ts 30,2 &` (the security types it offers: 30 is Apple's, 2 a VNC password; a made-up password after them lets Pots in). Put the port it prints and a `passwordFile` with a made-up login in the bot's `vnc`, then run `page desktop --layout`. It prints each sign-in it got, with the login; nothing when Pots sends none. `down` stops it.
+- **Another VNC server.** To see what Pots sends a VNC server that is not the computer's own: in a shell of the run, start `node .agents/skills/verify-pots/fixtures/vnc-server.ts 30,2 &` (the security types it offers: 30 is Apple's, 2 a VNC password; a made-up password after them lets Pots in). Put the port it prints and a `passwordFile` with a made-up login in the bot's `vnc`: a file with the lines `VNC_USER=<login>` and `VNC_PASSWORD=<password>`, then run `page desktop --layout`. It prints each sign-in it got, with the login; nothing when Pots sends none. `down` stops it.
 - **Bot not running.** Make a page link and a password link, move `<bot>/bot.json` away and open both. Each answers 503 and says that the bot isn’t running. Move the file back: both pages go on by themselves, the password page empty.
+- **In Portuguese.** In the journey, `context.addCookies([{name: "pots_lang", value: "pt", url}])` before it opens a password or desktop link. The password page's button is `Salvar (este link só funciona uma vez)`, then `Salvo`; the desktop page ends with `Devolvido para Coworker` and `A área de trabalho voltou ao tamanho original.`
 - **Take back.** Run `verify.ts pots <id> page list`, then `verify.ts pots <id> page unlink <ID>`. The journey opens the old URL and gets Not found.
 - **Proof.** Screenshots of each page before and after the action, journal POST lines, the `bot_*_links` rows with `--save`, and copies of `<bot>/pages/` before `down`.
 
 ## Gotchas
 
-- Without `publicUrl`, the first link starts a Quick Tunnel. Pots downloads cloudflared into `<home>/bin`, the link is on `trycloudflare.com`, and what is typed goes through Cloudflare.
+- Without `publicUrl`, the first link starts a Quick Tunnel. Pots downloads cloudflared into `<home>/bin`, the link is on `trycloudflare.com`, and what is typed goes through Cloudflare. Pots waits until public DNS has the address, up to 40 seconds after cloudflared gives it. When it has not by then, the link's JSON has `via` `quick-tunnel` and a `note` that starts with `This link may take a few minutes to open, so wait and try again if it does not open.`, and `gateway.log` has `quick tunnel connected; its address may not open yet`.
 - Login, desktop and chat links bind to the first browser that presses `Start`. A password link has no `Start`: any browser can open it until one saves. Make one link per engine.
 - A desktop link that someone started and did not hand back keeps the desktop until it ends, 15 minutes later: `Start` on the next link answers 409. `verify.ts pots <id> page unlink <ID>` frees it.
 - Never print a secret value, also not in a journey's `note()`. Check files with `grep -c`.

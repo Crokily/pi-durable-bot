@@ -42,7 +42,7 @@ What to drive for each feature, and on which surfaces it can be verified: [featu
 
 ## Drive
 
-- A person on the test channel: `node $V say <id> <place> <person> <text> [--bot <bot>] [--thread <message id>] [--file <path>]`, with `-` as the text to read it from stdin (a command line holds 128 KB at most); a place `dm-<x>` is a DM, `group-<x>` a group, other names channels. What the bot posted: `node $V platform <id>`.
+- A person on the test channel: `node $V say <id> <place> <person> <text> [--bot <bot>] [--thread <message id>] [--file <path>]`, with `-` as the text to read it from stdin (a command line holds 128 KB at most); a place `dm-<x>` is a DM, `group-<x>` a group, other names channels. A person presses a button of the bot's message: `node $V press <id> <place> <person> <message id> <button> [--bot <bot>]`, with the button's ID, such as `once:choice:2` for the second choice of `send`. What the bot posted: `node $V platform <id>`.
 - The bot's own commands, as the bot or a person runs them: `node $V pots <id> <args...>` (the checkout's `pots`, on this home: `routine add`, `page link`, `trace`, `status`, `chat -m`).
 - Stop and start the gateway on the same home: `node $V gateway <id> stop|start`; `start --repo <checkout>` starts another checkout's code there, an upgrade or a rollback, and `run.json` keeps each; `kill` is a crash (SIGKILL), and `kill --at <unix ms>` crashes at that millisecond (`journeys/routine-crash.sh` uses it to crash just after a routine's time).
 - A shell of the run's own (for `pots chat`, `pots init --terminal` in tmux): `eval "$(node $V env <id>)"`. It prints only `. <run folder>/env.sh`, a file with the run's environment, shell-quoted. Its tmux is the run's own server: run each `tmux` command (`send-keys`, `capture-pane`) in a shell of the run too.
@@ -56,7 +56,7 @@ What to drive for each feature, and on which surfaces it can be verified: [featu
 
 A proof shows the action and the state it led to, as a person and the platform see it: the platform's history (test platform file, Slack history), screenshots, and the side effects in `bot.sqlite` (`gw_messages`, `gw_outbox`, `bot_wakes`, `bot_timers`, `bot_routine_runs`). `.verify/<id>/` gets:
 
-- `run.json` (checkout, commit, flags without `--env` values), `gateway.log` (every line the gateway printed), `model.jsonl` (each request's kind, `agent`, `judge`, `child` or `ping`, its model ID, the type and bytes of each image, its last message and the scripted answer; memory passes and tidies go to a `--script` too), `model.log`
+- `run.json` (checkout, commit, flags without `--env` values), `gateway.log` (every line the gateway printed), `model.jsonl` (each request's kind, `agent`, `judge`, `child` or `ping`, its model ID, the type and bytes of each image, its last message and the scripted answer; a tidy is a `child` request and goes to a `--script` too), `model.log`
 - what you save: `db ... --save`, `platform ... --save`, `slack ... history --save`, `screen ... shot`, `browser/<engine>-<width>/` (screenshots, `video.webm`, `journal.jsonl`, where page link tokens show as `[link]`), `browser/summary-<width>.json`
 - at `down`: `bot.sqlite` (a copy) and `platform.jsonl`, and for each other bot `bot-<bot>.sqlite` and `platform-<bot>.jsonl`
 

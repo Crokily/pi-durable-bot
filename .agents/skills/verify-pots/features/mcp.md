@@ -11,6 +11,7 @@ A person or the bot adds MCP servers with `pots mcp add`, sees them with `pots m
 - `mcp-remove` `pots mcp remove <server>`.
 - `mcp-login` `pots mcp login|logout <server>` for OAuth servers.
 - `mcp-use` the next wake's prompt names the server, and a `codemode` script calls its tools.
+- `mcp-app` an app on the computer calls the same tools through the bot's socket, with no turn of the bot (docs/plugins.md).
 
 ## How to get to it (user POV)
 
@@ -28,6 +29,7 @@ Preconditions:
 - **Add and list.** Run `verify.ts pots <id> mcp add demo -- node $PWD/test/support/mcp-server.ts`, then `verify.ts pots <id> mcp list`. `<run dir>/pi/mcp.json` has `demo`, and the list says `demo: connected, 1 tool (codemode, global)` and `tools: shout`.
 - **Remove.** Run `verify.ts pots <id> mcp remove demo`. `mcp list` no longer shows it.
 - **Use.** Send a DM. The script appends `request.system` to `<evidence>/prompts.jsonl` (`model.jsonl` keeps only the last message): its codemode section has the line `- mcp__demo: Shouts text back in capitals.` On `use demo`, the script answers `{call: {name: "codemode", arguments: {code: "const result = await tools.mcp__demo__shout({ text: 'hello' }); return result.content[0].text;"}}}`. The next request has the tool's result, `HELLO! …`.
+- **From an app.** With `demo` added, run `curl -s --unix-socket <bot>/control.sock http://pots/tools/call -d '{"name": "mcp__demo__shout", "arguments": {"text": "hello"}}'`. It answers `{"ok":true,"result":{"content":[{"type":"text","text":"HELLO! …"}]}}`. `curl -s --unix-socket <bot>/control.sock http://pots/tools` answers `{"ok":true,"result":{"tools":[…]}}`, each tool with its `inputSchema`. A tool it does not have: `{"ok":false,"error":"Tool nope is not available","code":"not-made"}`.
 - **Proof.** The `mcp list` output, written into `<evidence>/` yourself (`verify.ts pots` has no `--save`), a copy of `<run dir>/pi/mcp.json`, `prompts.jsonl` and `model.jsonl`.
 
 ## Gotchas

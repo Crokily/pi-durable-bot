@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type RequestListener } from "node:http";
 import { connect, type AddressInfo } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFakeModel } from "../test/support/fake-model.ts";
+import { ownTempFolder } from "./checks.ts";
 
 const windows = process.platform === "win32";
 const repo = fileURLToPath(new URL("..", import.meta.url));
@@ -102,7 +103,7 @@ function withPath(env: NodeJS.ProcessEnv, path: string): NodeJS.ProcessEnv {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "pots-install-script-"));
+const work = ownTempFolder("pots-install-script-");
 const npm = windows ? "npm.cmd" : "npm";
 await must(npm, ["pack", "--pack-destination", work], process.env, { cwd: repo });
 const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));

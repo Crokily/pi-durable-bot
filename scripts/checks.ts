@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const root = resolve(import.meta.dirname, "..");
@@ -26,4 +27,12 @@ export function models() {
       const code = names.filter((name) => name.startsWith("src/"));
       return { path, names, code, configs: configs.filter((c) => modelOf(c) === path) };
     });
+}
+
+export function ownTempFolder(prefix: string): string {
+  const folder = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), prefix));
+  for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = folder;
+  process.once("exit", () => rmSync(folder, { recursive: true, force: true, maxRetries: 10 }));
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) process.once(signal, () => process.exit(code));
+  return folder;
 }

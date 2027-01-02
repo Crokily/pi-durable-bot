@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { WAIT_MS } from "./support/limits.ts";
@@ -11,7 +11,17 @@ const ENGLISH = "# Pots\n\nA bot in your chat app.\n\n## Channels\n\nSlack and e
 const CHINESE = '# Pots\n\n聊天软件里的 bot。\n\n<a id="channels"></a>\n\n## 聊天软件\n\n现在能用 Slack 和邮件。\n\n```sh\nnpm install\n```\n';
 const PORTUGUESE = "# Pots\n\nUm bot no seu app de conversa.\n\n## Canais\n\nSlack e e-mail funcionam hoje.\n\n```sh\nnpm install\n```\n";
 const CHANGELOG = "# Changelog\n\n## 0.9.12 (2026-12-23)\n\n### Added\n- `pots update`.\n";
-const BEFORE = { "README.md": ENGLISH, "README.zh-CN.md": CHINESE, "README.pt-BR.md": PORTUGUESE, "CHANGELOG.md": CHANGELOG, "package.json": '{ "version": "0.9.12" }\n' };
+const DEVELOPMENT = "# Development\n\n`scripts/changes.ts` says which jobs run.\n";
+const BEFORE = {
+  "README.md": ENGLISH,
+  "README.zh-CN.md": CHINESE,
+  "README.pt-BR.md": PORTUGUESE,
+  "CHANGELOG.md": CHANGELOG,
+  "package.json": '{ "version": "0.9.12" }\n',
+  "docs/development.md": DEVELOPMENT,
+  "scripts/changes.ts": "export {};\n",
+  ".github/workflows/release.yml": "name: Release\n",
+};
 
 const folders: string[] = [];
 afterEach(() => {
@@ -21,7 +31,10 @@ afterEach(() => {
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 function write(root: string, files: Record<string, string>): void {
-  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
 }
 
 function folder(): string {
@@ -161,5 +174,22 @@ describe("an entry in CHANGELOG.md", () => {
   it("passes in a release, which changes the version too", () => {
     expect(check(branch({ "CHANGELOG.md": nextVersion, "package.json": '{ "version": "0.9.13" }\n' }))).toEqual({ status: 0, out: "" });
     expect(check(branch({ "CHANGELOG.md": nextVersion, "package.json": '{ "version": "0.9.12", "type": "module" }\n' })).status).toBe(1);
+  });
+});
+
+describe("a script or workflow in the docs for contributors", () => {
+  it("fails a new line that names one outside a command, with the line and what to do", () => {
+    const { status, out } = check(branch({ "docs/development.md": `${DEVELOPMENT}\nIt also waits for them on macOS when it changes a file that \`scripts/changes.ts\` takes for Mac code.\n` }));
+    expect(status).toBe(1);
+    expect(out).toContain("docs/development.md:5 names scripts/changes.ts: It also waits for them on macOS");
+    expect(out).toContain("Make it print the decision and the reason, and give here only the command");
+    expect(check(branch({ "AGENTS.md": "# Rules\n\nThe tag starts `release.yml`, which checks the commit.\n" })).out).toContain("AGENTS.md:3 names release.yml");
+    expect(check(branch({ "CONTRIBUTING.md": "# Contributing\n\n[The release](.github/workflows/release.yml) checks the commit.\n" })).out).toContain("CONTRIBUTING.md:3 names .github/workflows/release.yml");
+  });
+
+  it("passes the command in a span or a block, and a line that was there before", () => {
+    const command = `${DEVELOPMENT}\nRun \`node scripts/changes.ts origin/main\` to see why.\n\n\`\`\`sh\nscripts/changes.ts\n\`\`\`\n`;
+    expect(check(branch({ "docs/development.md": command }))).toEqual({ status: 0, out: "" });
+    expect(check(branch({ "docs/development.md": `${DEVELOPMENT}\nA new line.\n` }))).toEqual({ status: 0, out: "" });
   });
 });

@@ -14,6 +14,7 @@ import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FormOpening, type Happening, MAY_HAVE_BEEN_SENT, NotSent } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { Relay } from "./support/relay.ts";
 import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
@@ -150,23 +151,26 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function setUp(requests?: SlackRequests) {
+async function setUp(requests?: SlackRequests, relayed = false) {
   const fake = await FakeSlack.start();
   for (const conversation of [GENERAL, DM, GROUP]) fake.conversations.set(conversation.id, conversation);
   for (const user of [ALICE, BOB, POTS]) fake.users.set(user.id, user);
   const dir = mkdtempSync(join(tmpdir(), "pots-slack-"));
   writeFileSync(join(dir, "slack.env"), `SLACK_APP_TOKEN=${APP_TOKEN}\nSLACK_BOT_TOKEN=${BOT_TOKEN}\n`);
-  const channel: ChannelAdapter = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api, requests);
+  const relay = relayed ? await Relay.to(Number(new URL(fake.api).port)) : undefined;
+  const api = relay ? `http://127.0.0.1:${relay.port}/api/` : fake.api;
+  const channel: ChannelAdapter = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, api, requests);
   cleanup.push(async () => {
     await channel.stop();
+    await relay?.close();
     await fake.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { fake, channel, dir };
+  return { fake, channel, dir, relay };
 }
 
-async function connect(options: Parameters<typeof memorySink>[0] = {}, requests?: SlackRequests) {
-  const { fake, channel, dir } = await setUp(requests);
+async function connect(options: Parameters<typeof memorySink>[0] = {}, requests?: SlackRequests, relayed = false) {
+  const { fake, channel, dir, relay } = await setUp(requests, relayed);
   const { sink, events, logs, store, changes } = memorySink(options);
   await channel.start(sink);
   const deliver = async (sent: Record<string, unknown>[], stored = sent.length) => {
@@ -176,7 +180,7 @@ async function connect(options: Parameters<typeof memorySink>[0] = {}, requests?
     return events.slice(before);
   };
   const receive = async (event: Record<string, unknown>): Promise<Happening[]> => channel.translate((await deliver([event]))[0]!.raw);
-  return { fake, channel, sink, events, logs, deliver, receive, dir, store, changes };
+  return { fake, channel, sink, events, logs, deliver, receive, dir, store, changes, relay };
 }
 
 describe("receiving", () => {
@@ -1401,6 +1405,17 @@ describe("sending", () => {
       await expect(channel.call(method, { channel: GENERAL.id, user: "U0ALICE", text: "hello", post_at: 2_000_000_000 })).rejects.toThrow(MAY_HAVE_BEEN_SENT);
       expect(fake.called(method)).toHaveLength(1);
     }
+  });
+
+  it("posts a message from call once the connection to Slack opens again, and says it did not go out when it never opens", async () => {
+    const { fake, channel, relay } = await connect({}, { timeout: 5_000, retryConfig: { retries: 3, minTimeout: 250, maxTimeout: 250, maxRetryTime: 30_000 } }, true);
+    await relay!.down();
+    setTimeout(() => void relay!.up(), 300);
+    expect(await channel.call("chat.postMessage", { channel: GENERAL.id, text: "hello after the outage" })).toMatchObject({ ok: true });
+    expect(fake.called("chat.postMessage").map((call) => call.params.text)).toEqual(["hello after the outage"]);
+    await relay!.down();
+    await expect(channel.call("chat.postMessage", { channel: GENERAL.id, text: "hello nobody" })).rejects.toThrow(/^A request error occurred: connect ECONNREFUSED [\d.:]+; tried for \d+ s, then gave up$/);
+    expect(fake.called("chat.postMessage")).toHaveLength(1);
   });
 
   it("uploads a file from call again after a failure before Slack posts it, and posts it once when Slack may have taken the post", async () => {

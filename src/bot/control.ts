@@ -1,6 +1,7 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { NotMade } from "../agent/app-calls.ts";
 
 const usesNamedPipe = process.platform === "win32";
 
@@ -71,5 +72,13 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
   const text = Buffer.concat(chunks).toString("utf8");
-  return text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {};
+  if (!text.trim()) return {};
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch (error) {
+    throw new NotMade((error as Error).message);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new NotMade("the body must be a JSON object");
+  return body as Record<string, unknown>;
 }

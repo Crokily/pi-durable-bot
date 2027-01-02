@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { parseMarkdown } from "chat";
@@ -19,10 +18,11 @@ import {
   type SentMessage,
   type WorkingSign,
 } from "../../core/channel.ts";
-import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
+import { expandHome, readSecrets } from "../../core/env-file.ts";
 import type { MarkdownNode } from "../markdown.ts";
 import { Addresses, normal } from "./addresses.ts";
 import { imsgOf, MacChannel } from "./mac.ts";
+import { type Saved, StateFile } from "./state.ts";
 import { NotThere, Photon, PHOTON, type PhotonAttachment, type PhotonContent, type PhotonEvent, type PhotonMessage, type PhotonSpace, type PhotonUser, problemText } from "./photon.ts";
 
 interface Raw extends PhotonEvent {
@@ -77,7 +77,7 @@ class PhotonChannel extends Addresses implements ChannelAdapter {
   readonly #api: string;
   readonly #project: string;
   readonly #secrets: string;
-  readonly #stateFile: string;
+  readonly #stateFile: StateFile;
   #state: State;
   #photon?: Photon;
   #sink?: ChannelSink;
@@ -90,8 +90,8 @@ class PhotonChannel extends Addresses implements ChannelAdapter {
     this.#api = api;
     this.#project = project;
     this.#secrets = secrets;
-    this.#stateFile = join(env.botDir, "channels", `${config.id}.json`);
-    this.#state = readState(this.#stateFile, project);
+    this.#stateFile = new StateFile(config.id, env);
+    this.#state = photonState(this.#stateFile.saved, project);
   }
 
   async start(sink: ChannelSink): Promise<void> {
@@ -155,11 +155,7 @@ class PhotonChannel extends Addresses implements ChannelAdapter {
 
   #save(change: Partial<State>): void {
     this.#state = { ...this.#state, ...change };
-    try {
-      writeState(this.#stateFile, this.#state);
-    } catch (error) {
-      this.#sink?.log("iMessage state not written", { file: this.#stateFile, error: String(error) });
-    }
+    this.#stateFile.save(this.#state, this.#sink);
   }
 
   get #started(): Photon {
@@ -406,10 +402,6 @@ function outgoing(markdown: string): string {
   return edits.map(({ from, text }, i) => `${markdown.slice(edits[i - 1]?.to ?? 0, from)}${text}`).join("") + markdown.slice(edits.at(-1)?.to ?? 0);
 }
 
-function readState(file: string, project: string): State {
-  try {
-    const state = JSON.parse(readFileSync(file, "utf8")) as State;
-    if (state.project === project) return state;
-  } catch {}
-  return { project, cursor: 0, chats: {} };
+function photonState({ project, cursor, chats }: Saved, ours: string): State {
+  return project === ours && typeof cursor === "number" && chats && typeof chats === "object" ? { project, cursor, chats: chats as State["chats"] } : { project: ours, cursor: 0, chats: {} };
 }

@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const README = "README.md";
 const CHANGELOG = "CHANGELOG.md";
 const TRANSLATIONS = ["README.zh-CN.md", "README.pt-BR.md"];
 const ENGLISH_ONLY = /^Translations-unchanged, approved by [^:\s][^:]*: \S/m;
+const FOR_CONTRIBUTORS = ["AGENTS.md", "CONTRIBUTING.md", "docs/development.md"];
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 const before = (base: string, path: string) => (git("ls-tree", "--name-only", base, "--", path) ? git("show", `${base}:${path}`) : "");
@@ -74,6 +75,30 @@ function changelogProblems(base: string): string[] {
   return [`${CHANGELOG} changed, and the version in package.json did not.`];
 }
 
+function addedLines(base: string, path: string): Set<number> {
+  const diff = git("ls-tree", "--name-only", base, "--", path) ? git("diff", "-U0", base, "--", path) : `@@ -0,0 +1,${readFileSync(path, "utf8").split("\n").length} @@`;
+  const hunks = diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm);
+  return new Set([...hunks].flatMap(([, start, count = "1"]) => Array.from({ length: Number(count) }, (_, i) => Number(start) + i)));
+}
+
+function scriptsInProse(base: string): string[] {
+  const deciders = git("ls-files", "scripts", ".github/workflows", ".github/actions").split("\n").filter(Boolean);
+  const names = deciders.flatMap((path) => (path.startsWith(".github/workflows/") ? [path, path.slice(".github/workflows/".length)] : [path]));
+  const named = new RegExp(`(?<![\\w./-])(?:${names.map((name) => name.replaceAll(".", "\\.")).join("|")})(?![\\w/-])`);
+  return FOR_CONTRIBUTORS.filter((path) => existsSync(path)).flatMap((path) => {
+    const added = addedLines(base, path);
+    let inCode = false;
+    return readFileSync(path, "utf8")
+      .split("\n")
+      .flatMap((line, index) => {
+        if (line.trimStart().startsWith("```")) inCode = !inCode;
+        const prose = line.replace(/`[^`]*`/g, (span) => (/\s/.test(span) ? "" : span));
+        const name = inCode || !added.has(index + 1) ? undefined : named.exec(prose)?.[0];
+        return name ? [`${path}:${index + 1} names ${name}: ${line.trim().slice(0, 100)}`] : [];
+      });
+  });
+}
+
 function report(problems: string[], whatToDo: string): void {
   if (!problems.length) return;
   console.error(`${problems.join("\n")}\n\n${whatToDo}\n`);
@@ -91,5 +116,9 @@ if (base !== undefined) {
   report(
     changelogProblems(base),
     `Only a release changes ${CHANGELOG}, with the version (docs/development.md, Releases): entries in pull requests conflict. Say in the pull request's description what a user notices, and take the entry out: git checkout ${base.slice(0, 12)} -- ${CHANGELOG}`,
+  );
+  report(
+    scriptsInProse(base),
+    `What a script or workflow decides, it says itself, so no sentence about it can go out of date. Make it print the decision and the reason, and give here only the command, in a code block or span: \`node scripts/changes.ts origin/main\`.`,
   );
 }

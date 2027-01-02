@@ -587,6 +587,23 @@ describe.runIf(SCOPES)("what a child leaves running", () => {
     expectLeft("main", "c1", "stopped");
   });
 
+  it("lists what a child left running once, at its end, also when it is stopped after it ended", async () => {
+    await startWorker("main");
+    finish();
+    await ended("c1");
+    expect((await gateway.command("children", "--stop", "c1")).trim()).toBe('Stopped c1 ("worker"). Nothing comes back from it.');
+    await nextWake();
+    expectLeft("main", "c1", "ended");
+  });
+
+  it("stops every child that works, leaves one that ended as it was, and tells what the stopped one left running", async () => {
+    await startWorker("ended");
+    expect((await gateway.command("children", "--stop-all")).trim()).toBe('Stopped c2 ("worker"). Nothing comes back from it.');
+    expect(await gateway.command("children")).toMatch(/^c1 "starter": ended/m);
+    await nextWake();
+    expectLeft("main", "c2", "stopped");
+  });
+
   it("reports the same process once when a stop overlaps a stop of the whole tree", async () => {
     await startWorker("ended");
     const before = mainTurns();

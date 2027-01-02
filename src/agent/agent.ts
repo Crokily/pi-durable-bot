@@ -67,6 +67,7 @@ import {
   endWaits,
   failureRequestId,
   finishChild,
+  isWorking,
   keepAnswer,
   lastStep,
   lastTidied,
@@ -1142,7 +1143,7 @@ export class Agent {
     await (await this.#harness.conversation(stop.conversationId, context))?.abort(context);
     await this.#withdrawFailures(stop);
     this.#releaseScreen(String(stop.conversationId));
-    const left = await this.#leftBy(stop.id);
+    const left = stop.live.length > 0 ? await this.#leftBy(stop.id) : undefined;
     await this.#root.commit(async (tx) => {
       const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
       const record = state.children[stop.id];
@@ -1199,11 +1200,13 @@ export class Agent {
 
   async stopChildren(by?: string): Promise<string[]> {
     const results: string[] = [];
-    const live = new Set(this.#children.flatMap((child) => (child.stoppedAt === undefined ? [child.id] : [])));
+    const byId = new Map(this.#children.map((child) => [child.id, child]));
+    const above = (child: ChildInfo) => (child.parent === undefined ? undefined : byId.get(child.parent));
     for (const child of this.#children) {
-      if (!live.has(child.id)) continue;
-      if (by === undefined ? child.parent && live.has(child.parent) : child.parent !== by) continue;
-      results.push(await this.stopChild(child.id, by));
+      if (!isWorking(child)) continue;
+      let up = above(child);
+      while (up && up.id !== by && !isWorking(up)) up = above(up);
+      if (up?.id === by) results.push(await this.stopChild(child.id));
     }
     return results;
   }

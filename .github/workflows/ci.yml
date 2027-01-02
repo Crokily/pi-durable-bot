@@ -1,10 +1,8 @@
-# A pull request waits for the checks and the tests related to it on Linux and Windows, also on macOS when it changes a
-# file that scripts/changes.ts takes for Mac code (docs/development.md says which), and for TLC on the models it
-# touches. After a merge, main runs all tests on the three systems and the real installs: that shows what the selection
-# missed, and nobody waits for it. A release publishes a commit whose run here passed (release.yml). The manual run with
-# mode=full runs everything. A pull request's jobs check out GitHub's merge of it into the base branch as it is now, and
-# compare it with HEAD^1, the base that merge was built on. The event's base.sha stays where the pull request started,
-# so main's later changes would count as the pull request's.
+# For a pull request, scripts/changes.ts says which tests run, on which systems, and which TLA+ models, with the reason
+# for each. After a merge, main runs everything: that shows what the selection missed, and nobody waits for it. A
+# release publishes a commit whose run here passed (release.yml). A pull request's jobs check out GitHub's merge of it
+# into the base branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha
+# stays where the pull request started, so main's later changes would count as the pull request's.
 name: CI
 
 on:
@@ -45,13 +43,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
+
+      - run: npm ci
 
       - id: changes
         run: node scripts/changes.ts ${{ github.event_name == 'pull_request' && 'HEAD^1' || '--all' }}
 
   test:
     needs: changes
-    if: needs.changes.outputs.tests == 'true'
+    if: needs.changes.outputs.tests != 'none'
     strategy:
       fail-fast: false
       matrix:
@@ -67,24 +68,18 @@ jobs:
 
       - run: npm run check
 
-      # Vitest follows imports, and no test imports a skill. With no related test, Vitest gets no name and runs all.
-      - name: Run the tests related to a pull request, else all
+      - name: The tests that scripts/changes.ts names
         shell: bash
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base=$(git rev-parse --verify HEAD^1)
-            tests=$(npx vitest list --filesOnly --changed "$base")
-            git diff --quiet "$base" HEAD -- skills pi-package || tests="$tests test/skills.test.ts test/pages.test.ts"
-          fi
-          npm test -- $tests
+        run: if [ "$TESTS" = all ]; then npm test; else npm test -- $TESTS; fi
         env:
+          TESTS: ${{ needs.changes.outputs.tests }}
           POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
 
   # How each test the pull request adds does on the code before it, for the reviewer: scripts/fails-on-base.ts. The
   # report is in the job's summary and in its artifact fails-on-base. The job fails only when it cannot make the report.
   fails-on-base:
     needs: changes
-    if: needs.changes.outputs.tests == 'true' && github.event_name == 'pull_request'
+    if: needs.changes.outputs.tests != 'none' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

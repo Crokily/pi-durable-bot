@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WAIT_MS } from "./support/limits.ts";
 
 const SCRIPTS = fileURLToPath(new URL("../scripts/", import.meta.url));
+const MODULES = fileURLToPath(new URL("../node_modules", import.meta.url));
 const lockfile = (imapflow: string, esbuild: string) =>
   JSON.stringify(
     {
@@ -26,6 +27,9 @@ const BEFORE = {
   "src/channels/imessage/mac.ts": "export const AGAIN_MS = 2_000;\n",
   "src/channels/imessage/imsg.ts": 'export const command = "imsg";\n',
   "src/channels/imessage/photon.ts": "export const PAGE_SIZE = 200;\n",
+  "test/bot.test.ts": 'import { it } from "vitest";\nimport { name } from "../src/bot/bot.ts";\nit("has a name", () => {\n  if (!name) throw new Error("no name");\n});\n',
+  "skills/desktop-page/SKILL.md": "# Desktop page\n",
+  "docs/install.md": "# Install\n",
   "AGENTS.md": "A pull request waits for macOS when it changes a file that names `darwin`.\n",
   "package-lock.json": lockfile("2.12.2", "0.25.0"),
 };
@@ -47,13 +51,14 @@ function write(root: string, files: Record<string, string | null>): void {
   }
 }
 
-function macos(after: Record<string, string | null>, base = "main"): string | undefined {
+function changes(after: Record<string, string | null>, base = "main"): Record<string, { value: string; why: string }> {
   const root = mkdtempSync(join(tmpdir(), "pots-changes-"));
   folders.push(root);
+  symlinkSync(MODULES, join(root, "node_modules"), "junction");
   mkdirSync(join(root, "scripts"));
   mkdirSync(join(root, "spec"));
   for (const script of ["changes.ts", "checks.ts", "docs.ts"]) copyFileSync(join(SCRIPTS, script), join(root, "scripts", script));
-  write(root, { "package.json": '{ "type": "module" }\n', ...BEFORE });
+  write(root, { "package.json": '{ "type": "module" }\n', ".gitignore": "node_modules\n", ...BEFORE });
   git(root, "init", "-q", "-b", "main");
   git(root, "add", ".");
   git(root, "commit", "-q", "-m", "before");
@@ -62,8 +67,47 @@ function macos(after: Record<string, string | null>, base = "main"): string | un
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "change");
   const { stdout } = spawnSync(process.execPath, ["scripts/changes.ts", base], { cwd: root, encoding: "utf8", timeout: WAIT_MS });
-  return /^macos=(.*)$/m.exec(stdout)?.[1];
+  return Object.fromEntries([...stdout.matchAll(/^(\w+)=(.*)\n((?: {2}.*\n)*)/gm)].map(([, name, value, why]) => [name, { value, why }]));
 }
+
+const macos = (after: Record<string, string | null>, base = "main") => changes(after, base).macos?.value;
+
+describe("which tests a pull request runs, and why", () => {
+  it("the tests that import what changed", () => {
+    const { tests } = changes({ "src/bot/bot.ts": 'export const name = "Grace";\n' });
+    expect(tests?.value).toBe("test/bot.test.ts");
+    expect(tests?.why).toContain("1 imports what changed");
+  });
+
+  it("the two tests that read the skills, for a skill alone, which no test imports", () => {
+    const { tests } = changes({ "skills/desktop-page/SKILL.md": "# The desktop page\n" });
+    expect(tests?.value).toBe("test/skills.test.ts test/pages.test.ts");
+    expect(tests?.why).toContain("read skills/desktop-page/SKILL.md");
+  });
+
+  it("all when no test imports what changed", () => {
+    const { tests } = changes({ "src/bot/machine.ts": "export const cores = 16;\n" });
+    expect(tests?.value).toBe("all");
+    expect(tests?.why).toContain("src/bot/machine.ts changed, and no test imports what changed");
+  });
+
+  it("none for documentation that no code reads", () => {
+    const { tests } = changes({ "docs/install.md": "# Install Pots\n" });
+    expect(tests?.value).toBe("none");
+    expect(tests?.why).toContain("only documentation and media that no code reads: docs/install.md");
+  });
+});
+
+describe("why a pull request's tests wait for macOS or not", () => {
+  it("names the file and the rule it meets", () => {
+    expect(changes({ "src/channels/imessage/mac.ts": "export const AGAIN_MS = 2_500;\n" }).macos?.why).toContain("src/channels/imessage/mac.ts: mac, macos or imsg is a word of its path");
+    expect(changes({ "src/cli/service.ts": 'export const manager = "systemd";\n' }).macos?.why).toContain("src/cli/service.ts names darwin, before or after the change");
+  });
+
+  it("says what no changed file met", () => {
+    expect(changes({ "src/pages/rfb.ts": 'export const hint = "Screen Sharing";\n' }).macos?.why).toContain("no changed file but Markdown has mac, macos or imsg as a word of its path or names darwin");
+  });
+});
 
 describe("whether a pull request's tests wait for macOS", () => {
   it("not for a file that does not name darwin, nor for a package of every system in package-lock.json", () => {

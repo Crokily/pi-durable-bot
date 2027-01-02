@@ -59,6 +59,9 @@ export async function fakeImsg(dir: string) {
     createInterface({ input: socket }).on("line", (line) => {
       const { id: request, method, params } = JSON.parse(line) as { id: number; method: string; params: Row };
       asked.push({ method, params });
+      const unset = Object.keys(params ?? {}).find((name) => params[name] === null);
+      // imsg refuses a parameter that is null: https://github.com/openclaw/imsg/blob/e654cbb0450c0f86e6934d1c7957c8e7f8f1d2fe/Sources/IMsgRPC/RPCParameters.swift#L154-L156 https://github.com/openclaw/imsg/blob/e654cbb0450c0f86e6934d1c7957c8e7f8f1d2fe/Sources/IMsgRPC/RPCServer%2BSupport.swift#L98-L100
+      if (unset) return tell({ id: request, error: { code: -32602, message: "Invalid params", data: `${unset} must not be null` } });
       const refusal = refused.get(method)?.shift();
       if (refusal) return tell({ id: request, error: refusal });
       tell({ id: request, result: answer(method, params) });

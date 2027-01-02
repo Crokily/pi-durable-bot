@@ -24,6 +24,7 @@ if (configs.length === 0) {
 }
 
 ownTempFolder("tlc-");
+const letASignalEndTheRun = () => new Promise((resolve) => setImmediate(resolve));
 let failed = 0;
 for (const config of configs) {
   const model = `${config.split(".")[0]}.tla`;
@@ -42,8 +43,8 @@ for (const config of configs) {
     console.log(`ok    ${config}: ${states} distinct states, ${seconds} s`);
   } else {
     failed++;
-    console.log(`FAIL  ${config} (exit ${result.status ?? result.error?.message ?? result.signal}), ${seconds} s\n${output}`);
+    console.log(`FAIL  ${config} (exit ${result.status ?? result.error?.message}), ${seconds} s\n${output}`);
   }
-  if (result.signal && !result.error) break;
+  await letASignalEndTheRun();
 }
 process.exit(failed > 0 ? 1 : 0);

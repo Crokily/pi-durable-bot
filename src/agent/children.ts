@@ -277,7 +277,7 @@ export function shownChildren(listed: readonly ChildInfo[], limit = 20): ChildIn
   return listed.filter((child) => shown.has(child.id));
 }
 
-const isWorking = (child: Readonly<ChildRecord> | ChildInfo) => child.since !== undefined && child.stoppedAt === undefined;
+export const isWorking = (child: Readonly<ChildRecord> | ChildInfo) => child.since !== undefined && child.stoppedAt === undefined;
 
 export function descendants(state: Readonly<ChildrenState>, id: string): string[] {
   const found: string[] = [];

@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readlinkSync } from "node:fs";
+import { existsSync, openSync, readFileSync, readlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -31,6 +32,22 @@ type Params = Record<string, unknown>;
 interface Exception {
   readonly text: string;
   readonly exception?: { readonly description?: string };
+}
+
+// FLAKE PROBE (c1455): Chrome's own stderr and the processes of the profile, printed when something goes wrong.
+let probeLog: string | undefined;
+let probeProfile: string | undefined;
+export function probe(why: string): void {
+  const tail = probeLog && existsSync(probeLog) ? readFileSync(probeLog, "utf8").split("\n").slice(-60).join("\n") : "(no log)";
+  let lock = "(none)";
+  try {
+    lock = probeProfile ? readlinkSync(join(probeProfile, "SingletonLock")) : "(no profile)";
+  } catch (error) {
+    lock = String(error);
+  }
+  const ps = process.platform === "win32" ? "" : spawnSync("ps", ["-Ao", "pid,ppid,stat,etime,pcpu,rss,command"], { encoding: "utf8" }).stdout.split("\n").filter((l) => /[Cc]hrom|Xvfb/.test(l)).map((l) => l.slice(0, 260)).join("\n");
+  const x = process.platform === "linux" ? spawnSync("sh", ["-c", "ls -la /tmp/.X11-unix; uptime; free -m"], { encoding: "utf8" }).stdout : spawnSync("sh", ["-c", "uptime; vm_stat | head -8"], { encoding: "utf8" }).stdout;
+  process.stderr.write(`\n===== FLAKE PROBE: ${why} at ${new Date().toISOString()}\n--- SingletonLock: ${lock}\n--- chrome stderr (${probeLog}):\n${tail}\n--- processes:\n${ps}\n--- system:\n${x}\n===== END PROBE\n`);
 }
 
 export class Tab {
@@ -101,7 +118,11 @@ export class Browser {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#waiting.delete(id);
-        reject(new Error(`the call's Chrome did not answer ${method} within ${ANSWER_MS / 1_000} s`));
+        const targets = this.#open && method !== "Target.getTargets" ? Promise.race([this.send("Target.getTargets").then((t) => JSON.stringify(t)).catch((e: unknown) => String(e)), sleep(5_000, "(getTargets: no answer in 5 s)")]) : Promise.resolve("(not asked)");
+        void targets.then((t) => {
+          probe(`no answer to ${method} ${JSON.stringify(params).slice(0, 200)} session ${sessionId}; targets now: ${t}`);
+          reject(new Error(`the call's Chrome did not answer ${method} within ${ANSWER_MS / 1_000} s`));
+        });
       }, ANSWER_MS);
       const done = <A extends unknown[]>(end: (...args: A) => void) => (...args: A) => {
         clearTimeout(timer);
@@ -187,7 +208,12 @@ export async function startChrome({ profile, env, flags, outliving }: ChromeOpti
     "about:blank",
   ];
   const [command, ...args] = outliving?.(["env", NO_SESSION_BUS, ...argv]) ?? argv;
-  const child: ChildProcess = spawn(command!, args, { env, stdio: "ignore", detached: true });
+  probeLog = `${profile}.stderr.log`;
+  probeProfile = profile;
+  const waitedFree = Date.now();
+  const lockNow = inUse(profile);
+  const out = openSync(probeLog, "a");
+  const child: ChildProcess = spawn(command!, [...args.slice(0, -1), "--enable-logging=stderr", "--v=0", ...args.slice(-1)], { env, stdio: ["ignore", out, out], detached: true });
   let ended: string | undefined;
   child.once("error", (error) => (ended = error.message));
   child.once("exit", (code) => (ended ??= `it ended with code ${code}`));
@@ -195,7 +221,10 @@ export async function startChrome({ profile, env, flags, outliving }: ChromeOpti
   for (const until = Date.now() + START_MS; Date.now() < until; await sleep(100)) {
     const browser = await Browser.connect(port).catch(() => undefined);
     if (browser) return { browser, port };
-    if (ended) throw new Error(`the call's Chrome did not start (${ended}). Is its profile open in another Chrome? ${profile}`);
+    if (ended) {
+      probe(`Chrome did not start (${ended}); lock in use just before spawn: ${lockNow} (${waitedFree})`);
+      throw new Error(`the call's Chrome did not start (${ended}). Is its profile open in another Chrome? ${profile}`);
+    }
   }
   throw new Error(`the call's Chrome did not start within ${START_MS / 1_000} s`);
 }

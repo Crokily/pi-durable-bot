@@ -989,4 +989,39 @@ process.stdout.write(wav);`,
       await model.close();
     }
   });
+
+  // FLAKE PROBE (c1455): the two CI failures, many times, with every core busy as in CI.
+  describe("probe load", () => {
+    const burners: ReturnType<typeof spawn>[] = [];
+    beforeAll(() => {
+      const n = Number(process.env.PROBE_LOAD ?? 0) || (process.platform === "darwin" ? 3 : 4);
+      for (let i = 0; i < n; i++) burners.push(spawn(process.execPath, ["-e", "for(;;){}"], { stdio: "ignore" }));
+    });
+    afterAll(() => {
+      for (const each of burners) each.kill("SIGKILL");
+    });
+    for (let i = 0; i < 40; i++)
+      test(`probe close ${i}: someone closes the tab of the call while it presents: its Chrome ends, and join goes back in`, async () => {
+        useMeetScript();
+        const channel = await open();
+        await join_(channel);
+        const shown = join(dir, "page.html");
+        writeFileSync(shown, "<title>The plan</title>");
+        await channel.call("present", { file: shown });
+        const { target } = JSON.parse(readFileSync(join(dir, "meeting", "call.json"), "utf8")) as { target: string };
+        await channel.call("Target.closeTarget", { targetId: target }).catch(() => {});
+        await until(() => happened.find((each) => each.mentionsMe && each.text?.startsWith("The call's Chrome closed")));
+        expect(await join_(channel)).toMatchObject({ state: "in" });
+      });
+    for (let i = 0; i < 40; i++)
+      test(`probe join ${i}: join, say, leave`, async () => {
+        useMeetScript();
+        const channel = await open({ voice: `sleep 2; ${TONE}` });
+        const { place } = await join_(channel);
+        await channel.send(place, "The first thing I want to say.", "s1");
+        expect(await channel.call("stop", {})).toEqual({ stopped: true });
+        await channel.call("leave", {});
+        await join_(channel);
+      });
+  });
 });

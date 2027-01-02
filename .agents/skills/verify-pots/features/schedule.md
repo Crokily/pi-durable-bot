@@ -1,6 +1,6 @@
 # Timers and routines
 
-The bot keeps its promises. `pots wake --in 30m --note "..."` (or `--at "2026-10-28 09:00"`) wakes it once. `pots routine add` repeats on `--every` or a `--cron` schedule in the computer's time zone, and at each time wakes the bot with a note, runs a command in its shell, or starts a child. Both live in the bot's database and survive restarts. A time missed while the gateway was stopped is made up once, and the run says how late it is. A failed routine run wakes the bot once. Each bot gets the routine `look` at its first start and never again once it is removed.
+The bot keeps its promises. `pots wake --in 30m --note "..."` (or `--at "2026-10-28 09:00"`) wakes it once. `pots routine add` repeats on `--every` or a `--cron` schedule in the computer's time zone, and at each time wakes the bot with a note, runs a command in its shell, or starts a child. Both live in the bot's database and survive restarts. A time missed while the gateway was stopped is made up once, and the run says how late it is. A failed routine run wakes the bot once. Each bot gets the routines `look` and `look-whole` at its first start and never again once they are removed.
 
 **Surfaces.** Verifiable here: Linux, the real clock, any channel, with the fake model. Not reachable: a computer that sleeps or is off (a stopped gateway stands in), macOS and Windows.
 
@@ -14,12 +14,12 @@ The bot keeps its promises. `pots wake --in 30m --note "..."` (or `--at "2026-10
 - `routine-late` one make-up run after a stop, with how late and how many times.
 - `routine-fail` a failed run wakes the bot once until a run succeeds.
 - `routine-timeout` a command stops at 10 minutes or its `--timeout`.
-- `look` the routine each bot gets at its first start.
+- `look` the routines `look` and `look-whole` each bot gets at its first start.
 
 ## How to get to it (user POV)
 
 - Ask the bot to "follow up at 5 pm" or "check the pricing page every Monday". It sets the wake or the routine itself.
-- Ask the bot to change or remove `look`.
+- Ask the bot to change or remove `look` or `look-whole`.
 - Run `pots routine list` to see what the bot repeats.
 
 ## Driving it with verify-pots
@@ -38,7 +38,7 @@ Preconditions:
 - **Child routine.** Run `verify.ts pots <id> routine add news --every 90s --child "look for news"`. Its run has result `child`, and `model.jsonl` gets a `child` line.
 - **Late.** Add a routine `--every 90s`, run `verify.ts gateway <id> stop`, wait 4 minutes, then `verify.ts gateway <id> start`. One run comes with `due_times` 2 or more, and its wake has a `Late:` line.
 - **Late, with a wake left pending.** Run `journeys/routine-crash.sh <id>`. It crashes the gateway 1, 2, 3 ... ms after a `--every 10s` routine's time until its wake stays `pending` in `bot_timers`, keeps the gateway down 25 s, starts it 1 s after a routine time and counts the routine wakes of the next 8 s, in `bot_wakes` and in `model.jsonl`. One is right (#183).
-- **look.** With `--look`, `verify.ts db <id> "SELECT name, cron, child FROM bot_routines"` has `look` with `0 8-22/3 * * *`. Run `verify.ts pots <id> routine remove look`, then stop and start the gateway. No `look` row comes back.
+- **look.** With `--look`, `verify.ts db <id> "SELECT name, cron, child FROM bot_routines"` has `look` with `0 11-20/3 * * *` and `look-whole` with `0 8 * * *`. Run `verify.ts pots <id> routine remove look` and `routine remove look-whole`, then stop and start the gateway. No row comes back.
 - **Proof.** `bot_timers`, `bot_routines` and `bot_routine_runs` with `--save`, `routine list` output, `model.jsonl`, `verify.ts pots <id> trace`.
 
 ## Gotchas

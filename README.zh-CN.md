@@ -170,7 +170,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 它说会回来，就会回来。定时唤醒（`pots wake`）在它选的时间唤醒它一次。**routine**（`pots routine`）会重复：比如每 30 分钟一次，或者按 cron 表达式、用电脑所在的时区。两者都和其他东西存在同一个数据库里，所以重启后还在。它也可以在自己的机器上加普通的 cron 任务。
 
-详见 [docs/schedule.md](docs/schedule.md)（英文）：`pots routine` 命令、失败的运行，以及 `look`，每个 bot 第一次启动时就有的 routine。
+详见 [docs/schedule.md](docs/schedule.md)（英文）：`pots routine` 命令、失败的运行，以及 `look` 和 `look-whole`，每个 bot 第一次启动时就有的两个 routine。
 
 ### 📓 自己的记忆
 

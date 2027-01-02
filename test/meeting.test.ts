@@ -48,6 +48,12 @@ afterEach(async () => {
   }
   await sleep(200);
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  // FLAKE PROBE (c1455): what is left after each test: Chrome processes, and the X clients of Xvfb.
+  if (process.platform === "linux") {
+    const { spawnSync } = await import("node:child_process");
+    const out = spawnSync("sh", ["-c", "echo chrome=$(pgrep -c -f /opt/google/chrome/chrome) browsers=$(pgrep -f /opt/google/chrome/chrome | xargs -r ps -o args= -p | grep -vc -- --type=) xvfb_fds=$(for p in $(pgrep Xvfb); do ls /proc/$p/fd | wc -l; done | tr '\\n' ,) load=$(cut -d' ' -f1 /proc/loadavg)"], { encoding: "utf8" }).stdout.trim();
+    process.stderr.write(`PROBE after-test ${expect.getState().currentTestName?.slice(-60)}: ${out}\n`);
+  }
 }, 60_000);
 
 async function open(more: Record<string, unknown> = {}): Promise<ChannelAdapter> {

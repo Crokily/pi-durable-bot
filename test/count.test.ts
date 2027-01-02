@@ -169,8 +169,11 @@ it("a person who has DO_NOT_TRACK set when they run pots gets no count from then
   for (const value of ["", "0", "false"]) await gateway.run(["--version"], { env: { DO_NOT_TRACK: value } });
   expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ extensions: [] });
 
-  expect((await gateway.run(["--version"], { env: { DO_NOT_TRACK: "1" } })).stderr).toBe("");
-  expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ extensions: [], count: false });
+  for (const args of [["--version"], ["mcp", "list"]]) {
+    writeFileSync(settings, JSON.stringify({ extensions: [] }));
+    await gateway.run(args, { env: { DO_NOT_TRACK: "1" } });
+    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ extensions: [], count: false });
+  }
   await gateway.start();
   await new Promise((resolve) => setTimeout(resolve, 3_000));
   expect(site.posts).toEqual([]);

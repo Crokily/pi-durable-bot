@@ -3,9 +3,8 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Console, Effect, Exit, Layer, Option, Runtime } from "effect";
 import { CliError, CliOutput, Command, Flag } from "effect/cli";
-import { keepDoNotTrack } from "../core/count.ts";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
-import { readSettings, SETTINGS_FILE } from "../pages/settings.ts";
+import { readSettings } from "../pages/settings.ts";
 import { describePageServer, type PageServerStatus } from "../pages/status.ts";
 import { agentCommands } from "./agent.ts";
 import { botCommand } from "./bots.ts";
@@ -234,12 +233,6 @@ function unshownError(exit: Exit.Exit<unknown, unknown>): string | undefined {
  * https://nodejs.org/docs/latest-v24.x/api/process.html#a-note-on-process-io
  */
 const written = () => Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))));
-
-try {
-  keepDoNotTrack(SETTINGS_FILE);
-} catch (error) {
-  process.stderr.write(`pots: DO_NOT_TRACK is set, but "count": false could not be written in ${SETTINGS_FILE}: ${error instanceof Error ? error.message : String(error)}\n`);
-}
 
 Command.run(pots, { version }).pipe(
   Effect.provide(Layer.mergeAll(NodeServices.layer, ServiceLayer.layer, presenter)),

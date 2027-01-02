@@ -24,6 +24,15 @@ process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
 const nodeDir = dirname(process.execPath);
 if (!(process.env.PATH ?? "").split(delimiter).includes(nodeDir)) process.env.PATH = `${nodeDir}${delimiter}${process.env.PATH ?? ""}`;
 
+if (process.env.DO_NOT_TRACK) {
+  const [{ keepDoNotTrack }, { SETTINGS_FILE }] = await Promise.all([import("../core/count.ts"), import("../pages/settings.ts")]);
+  try {
+    keepDoNotTrack(SETTINGS_FILE);
+  } catch (error) {
+    process.stderr.write(`pots: DO_NOT_TRACK is set, but "count": false could not be written in ${SETTINGS_FILE}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 if (process.argv[2] === "mcp") await (await import("./mcp.ts")).runMcp(process.argv.slice(3));
 else if (process.argv[2] === "admin") await (await import("./admin.ts")).runAdmin(process.argv.slice(3));
 else await import("./commands.ts");

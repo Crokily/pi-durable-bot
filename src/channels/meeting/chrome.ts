@@ -37,6 +37,11 @@ interface Exception {
 // FLAKE PROBE (c1455): Chrome's own stderr and the processes of the profile, printed when something goes wrong.
 let probeLog: string | undefined;
 let probeProfile: string | undefined;
+const probeEvents: string[] = [];
+function note(line: string): void {
+  probeEvents.push(`${new Date().toISOString().slice(11, 23)} ${line.slice(0, 300)}`);
+  if (probeEvents.length > 120) probeEvents.shift();
+}
 export function probe(why: string): void {
   const tail = probeLog && existsSync(probeLog) ? readFileSync(probeLog, "utf8").split("\n").slice(-60).join("\n") : "(no log)";
   let lock = "(none)";
@@ -47,7 +52,7 @@ export function probe(why: string): void {
   }
   const ps = process.platform === "win32" ? "" : spawnSync("ps", ["-Ao", "pid,ppid,stat,etime,pcpu,rss,command"], { encoding: "utf8" }).stdout.split("\n").filter((l) => /[Cc]hrom|Xvfb/.test(l)).map((l) => l.slice(0, 260)).join("\n");
   const x = process.platform === "linux" ? spawnSync("sh", ["-c", "ls -la /tmp/.X11-unix; uptime; free -m"], { encoding: "utf8" }).stdout : spawnSync("sh", ["-c", "uptime; vm_stat | head -8"], { encoding: "utf8" }).stdout;
-  process.stderr.write(`\n===== FLAKE PROBE: ${why} at ${new Date().toISOString()}\n--- SingletonLock: ${lock}\n--- chrome stderr (${probeLog}):\n${tail}\n--- processes:\n${ps}\n--- system:\n${x}\n===== END PROBE\n`);
+  process.stderr.write(`\n===== FLAKE PROBE: ${why} at ${new Date().toISOString()}\n--- CDP timeline:\n${probeEvents.join("\n")}\n--- SingletonLock: ${lock}\n--- chrome stderr (${probeLog}):\n${tail}\n--- processes:\n${ps}\n--- system:\n${x}\n===== END PROBE\n`);
 }
 
 export class Tab {
@@ -85,6 +90,7 @@ export class Browser {
     this.#socket = socket;
     socket.on("message", (data) => {
       const { id, error, result, method, params, sessionId } = JSON.parse(String(data)) as { id?: number; error?: { message: string }; result?: never; method?: string; params?: Params; sessionId?: string };
+      note(id === undefined ? `event ${method} ${sessionId?.slice(0, 6) ?? "-"} ${JSON.stringify(params)}` : `answer ${id}${error ? ` error ${error.message}` : ""}`);
       if (id === undefined) return this.onEvent(method!, params ?? {}, sessionId);
       const waiting = this.#waiting.get(id);
       this.#waiting.delete(id);
@@ -93,6 +99,7 @@ export class Browser {
     });
     socket.on("error", () => {});
     socket.on("close", () => {
+      note("socket closed");
       this.#open = false;
       for (const { reject } of this.#waiting.values()) reject(new Error("the call's Chrome is gone"));
       this.#waiting.clear();
@@ -129,6 +136,7 @@ export class Browser {
         end(...args);
       };
       this.#waiting.set(id, { resolve: done(resolve), reject: done(reject) });
+      note(`send ${id} ${method} ${sessionId?.slice(0, 6) ?? "-"} ${JSON.stringify(params).slice(0, 120)}`);
       this.#socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
   }
@@ -213,14 +221,22 @@ export async function startChrome({ profile, env, flags, outliving }: ChromeOpti
   const waitedFree = Date.now();
   const lockNow = inUse(profile);
   const out = openSync(probeLog, "a");
+  note(`spawn Chrome on ${profile}; lock in use before: ${lockNow}`);
   const child: ChildProcess = spawn(command!, [...args.slice(0, -1), "--enable-logging=stderr", "--v=0", ...args.slice(-1)], { env, stdio: ["ignore", out, out], detached: true });
   let ended: string | undefined;
   child.once("error", (error) => (ended = error.message));
-  child.once("exit", (code) => (ended ??= `it ended with code ${code}`));
+  child.once("exit", (code, signal) => {
+    note(`Chrome ${child.pid} exit ${code} ${signal}`);
+    ended ??= `it ended with code ${code}`;
+  });
   child.unref();
   for (const until = Date.now() + START_MS; Date.now() < until; await sleep(100)) {
     const browser = await Browser.connect(port).catch(() => undefined);
-    if (browser) return { browser, port };
+    if (browser) {
+      note(`connected to Chrome ${child.pid} after ${Date.now() - waitedFree} ms`);
+      await browser.send("Target.setDiscoverTargets", { discover: true }).catch(() => {});
+      return { browser, port };
+    }
     if (ended) {
       probe(`Chrome did not start (${ended}); lock in use just before spawn: ${lockNow} (${waitedFree})`);
       throw new Error(`the call's Chrome did not start (${ended}). Is its profile open in another Chrome? ${profile}`);

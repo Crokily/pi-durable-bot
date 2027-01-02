@@ -1,6 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -726,11 +725,8 @@ describe("Teams: sending", () => {
   });
 
   it("posts a message again when no connection to Teams was made, until the retry time", async () => {
-    const closed = createServer();
-    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
-    const { port } = closed.address() as AddressInfo;
-    await new Promise((resolve) => closed.close(resolve));
-    const { channel } = await connect({ endpoints: { serviceUrl: `http://127.0.0.1:${port}/teams`, timeouts: { request: 200, retry: 1500 } } });
+    const { url } = await unreachable("it refuses the connection");
+    const { channel } = await connect({ endpoints: { serviceUrl: `${url}/teams`, timeouts: { request: 200, retry: 1500 } } });
     const started = Date.now();
     const error = await channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
     expect(String(error)).toMatch(/^Error: Teams did not answer: .*; tried for \d+ s, then gave up$/);

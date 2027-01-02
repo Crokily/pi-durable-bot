@@ -12,7 +12,8 @@ Every event in every place the bot is in goes into its log. That includes messag
 - `send-place`, `send-thread`, `send-person` the three kinds of address.
 - `send-order` several sends to one place arrive in order.
 - `send-once` a send ID sends once, also after a crash.
-- `send-unknown` a send whose outcome is not known is not posted a second time (no step here: `npx vitest run test/send-outcome.test.ts` covers it against fakes).
+- `send-unknown` a send whose outcome is not known is not posted a second time, and the bot hears that it may have gone through. A post made with `call` counts too (Slack's `chat.postMessage`, `files.uploadV2` and `files.remote.share`, a Discord or Teams message). No step here: `npx vitest run test/send-outcome.test.ts test/slack.test.ts test/discord.test.ts test/teams.test.ts` covers it against fakes.
+- `send-choices` a send with short answers as buttons or a numbered list (buttons-forms.md).
 - `react` adds or removes a reaction.
 - `call` a chat app's own method; the token stays in the gateway.
 - `typing` the working sign while the bot works after a DM or a mention, and while a child works for that message or thread.

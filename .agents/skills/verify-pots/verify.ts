@@ -432,6 +432,16 @@ function say(run: Run, args: string[], flags: Flags): void {
   console.log(record.id);
 }
 
+/** A person presses a button of a message on the test channel: an interaction record, as a chat app reports a click. */
+function press(run: Run, args: string[], flags: Flags): void {
+  const [place, person, message, button] = args;
+  if (!place || !person || !message || !button) fail("press <id> <place> <person> <message id> <button ID, such as once:choice:1> [--bot <bot>]");
+  const dir = platformDir(run, botOf(run, flags));
+  const record = { id: `e-${randomUUID()}`, at: Date.now(), place, person, type: "interaction", message, button };
+  appendFileSync(join(dir, "platform.jsonl"), `${JSON.stringify(record)}\n`);
+  console.log(record.id);
+}
+
 function platform(run: Run, count: string | undefined, flags: Flags): void {
   const file = join(platformDir(run, botOf(run, flags)), "platform.jsonl");
   const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
@@ -656,6 +666,9 @@ const HELP = `verify-pots: a real, isolated Pots, used as a person would. Eviden
                                               node <checkout>/src/cli/pots.ts ... (pots chat, init in tmux)
   say <id> <place> <person> <text|-> [--bot <bot>] [--thread <id>] [--file <path>]...
                                               a person writes on the test channel; -: the text comes from stdin
+  press <id> <place> <person> <message id> <button> [--bot <bot>]
+                                              a person presses a button of the bot's message on the test channel
+                                              (a choice of send is once:choice:<n>)
   platform <id> [count] [--bot <bot>] [--save <name>]
                                               the test platform: what people and the bot posted
   pots <id> <args...>                         the checkout's own pots command on this run's home
@@ -738,6 +751,9 @@ try {
       break;
     case "say":
       say(driven(), args, flags);
+      break;
+    case "press":
+      press(driven(), args, flags);
       break;
     case "platform":
       platform(driven(), args[0], flags);

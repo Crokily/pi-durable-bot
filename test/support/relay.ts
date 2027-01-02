@@ -11,6 +11,7 @@ export class Relay {
   movedAt = 0;
   readonly #server: Server;
   readonly #links = new Set<Link>();
+  #port = 0;
 
   private constructor(to: number) {
     this.#server = createServer({ allowHalfOpen: true }, (near) => {
@@ -40,12 +41,22 @@ export class Relay {
 
   static async to(port: number): Promise<Relay> {
     const relay = new Relay(port);
-    await new Promise<void>((resolve) => relay.#server.listen(0, "127.0.0.1", resolve));
+    await relay.up();
     return relay;
   }
 
   get port(): number {
-    return (this.#server.address() as AddressInfo).port;
+    return this.#port;
+  }
+
+  async up(): Promise<void> {
+    await new Promise<void>((resolve) => this.#server.listen(this.#port, "127.0.0.1", resolve));
+    this.#port = (this.#server.address() as AddressInfo).port;
+  }
+
+  async down(): Promise<void> {
+    this.cut();
+    await new Promise<void>((resolve) => this.#server.close(() => resolve()));
   }
 
   silence(): void {
@@ -58,6 +69,6 @@ export class Relay {
 
   async close(): Promise<void> {
     for (const { near } of this.#links) near.destroy();
-    await new Promise<void>((resolve) => this.#server.close(() => resolve()));
+    if (this.#server.listening) await new Promise<void>((resolve) => this.#server.close(() => resolve()));
   }
 }

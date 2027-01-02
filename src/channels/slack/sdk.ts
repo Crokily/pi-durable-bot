@@ -10,6 +10,7 @@ import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 import type { ConnectionChange } from "../../core/channel.ts";
 import { type Choices, choiceId } from "../../core/choices.ts";
+import { notConnected } from "../../core/not-connected.ts";
 import { FLOW, type MarkdownNode } from "../markdown.ts";
 
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
@@ -169,7 +170,7 @@ function bodyInRichText(event: SlackEvent): SlackEvent {
 }
 
 const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payload: { send_id: string } }>();
-const posting = new AsyncLocalStorage<{ left: boolean }>();
+const posting = new AsyncLocalStorage<{ sent: { left: boolean }; started: boolean }>();
 
 /**
  * Slack's methods that post a message; files.uploadV2 posts with files.completeUploadExternal, the last of its three requests: https://docs.slack.dev/reference/methods/files.completeUploadExternal
@@ -177,7 +178,7 @@ const posting = new AsyncLocalStorage<{ left: boolean }>();
  */
 const POSTS = /\/(?:chat\.(?:postMessage|postEphemeral|scheduleMessage|meMessage|startStream)|files\.(?:completeUploadExternal|remote\.share))$/;
 
-export const asPost = <T>(sent: { left: boolean }, work: () => Promise<T>): Promise<T> => posting.run(sent, work);
+export const asPost = <T>(sent: { left: boolean }, work: () => Promise<T>): Promise<T> => posting.run({ sent, started: false }, work);
 
 type Ack = (response?: Record<string, unknown>) => Promise<void>;
 
@@ -206,8 +207,12 @@ export class GatewaySlackAdapter extends SlackAdapter {
      * p-retry stops trying when onFailedAttempt throws (https://github.com/sindresorhus/p-retry/blob/v4.6.2/index.js#L66-L71),
      * and the Slack SDK passes its retryConfig to p-retry as it is (https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts#L773).
      */
-    (retryConfig as { onFailedAttempt?: (error: { code?: string }) => void }).onFailedAttempt = (error) => {
-      if (posting.getStore()?.left && (error.code === ErrorCode.RequestError || error.code === ErrorCode.HTTPError)) throw error;
+    (retryConfig as { onFailedAttempt?: (error: { code?: string; original?: unknown }) => void }).onFailedAttempt = (error) => {
+      const post = posting.getStore();
+      // A request error holds the error of the HTTP client as original: https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/errors.ts#L80-L88
+      if (!post?.started || !(error.code === ErrorCode.HTTPError || (error.code === ErrorCode.RequestError && !notConnected(error.original)))) return;
+      post.sent.left = true;
+      throw error;
     };
     super({ ...config, webClientOptions: { ...config?.webClientOptions, retryConfig } });
     /*
@@ -216,10 +221,13 @@ export class GatewaySlackAdapter extends SlackAdapter {
      */
     for (const client of [this._client, this.client] as unknown as { makeRequest(url: string, ...rest: unknown[]): Promise<unknown> }[]) {
       const makeRequest = client.makeRequest.bind(client);
-      client.makeRequest = (url, ...rest) => {
-        const sent = posting.getStore();
-        if (sent && POSTS.test(url)) sent.left = true;
-        return makeRequest(url, ...rest);
+      client.makeRequest = async (url, ...rest) => {
+        const post = posting.getStore();
+        if (!post || !POSTS.test(url)) return makeRequest(url, ...rest);
+        post.started = true;
+        const answer = await makeRequest(url, ...rest);
+        post.sent.left = true;
+        return answer;
       };
     }
     // The SDK's finalize turns bare @names into <@name>, then emoji placeholders: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L346-L348

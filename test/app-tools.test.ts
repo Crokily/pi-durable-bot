@@ -28,7 +28,7 @@ function ask(method: "GET" | "POST", path: string, body?: unknown): Promise<Answ
       response.on("end", () => resolve(JSON.parse(text) as Answer));
     });
     call.on("error", reject);
-    call.end(body === undefined ? undefined : JSON.stringify(body));
+    call.end(body === undefined || typeof body === "string" ? body : JSON.stringify(body));
   });
 }
 const call = (name: string, args: object) => ask("POST", "/tools/call", { name, arguments: args });
@@ -143,7 +143,9 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
     expect(await call("bash", { command: "echo half > half; sleep 20", timeout: 1 })).toEqual({ ok: false, error: expect.stringContaining("timed out") });
     expect(existsSync(join(gateway.botDir, "workspace", "half"))).toBe(true);
     expect(await call("send", { to: "nowhere", text: "hello" })).toEqual({ ok: false, error: expect.any(String) });
-    expect(await ask("POST", "/tools/call", { name: "task", arguments: ["list"] })).toEqual({ ok: false, error: '"arguments" must be an object' });
+    expect(await ask("POST", "/tools/call", { name: "task", arguments: ["list"] })).toEqual({ ok: false, code: "not-made", error: '"arguments" must be an object' });
+    expect(await ask("POST", "/tools/call", { arguments: { action: "list" } })).toEqual({ ok: false, code: "not-made", error: '"name" is required' });
+    expect(await ask("POST", "/tools/call", '{"name": "task", "arguments": ')).toEqual({ ok: false, code: "not-made", error: expect.stringContaining("JSON") });
     expect(await call("bash", { command: "echo no; exit 3" })).toEqual({ ok: true, result: expect.objectContaining({ output: expect.stringContaining("no"), exitCode: 3 }) });
     expect(mains()).toEqual([]);
   });

@@ -44,6 +44,7 @@ A rule that a check enforces is here, with the past mistake the check catches. W
 | What a script or workflow decides, it says itself; the docs give the command | the same: no new line of AGENTS.md, CONTRIBUTING.md or docs/development.md names one outside a command | #354, #431 twice, #422, #433, #441 twice |
 | A request to a chat app has a time limit | `src/core/request.ts` takes none without one; `npm run check`, `scripts/time-limits.ts`, refuses a bare `fetch` | in `4f1fd7c^` and `b3e7c73^` one held up a place's sends for 300 s |
 | A test gives a slow computer the time of `test/support/limits.ts` | `test/support/patience.ts`; the same script | runs 50544358629, 51376112805 (a hook), 51213481372 |
+| A test run or script leaves nothing in the system's temp folder | `test/support/environment.ts`, `ownTempFolder()`: its own temp folder, gone at the end; in CI on Linux and Windows, a run fails on anything new there | 12-27: 117 `pots-meeting-*`, `pots-install-*` of 0.5 GB a run, `tlc-*` of 3 GB |
 
 ## Code Review Rules
 

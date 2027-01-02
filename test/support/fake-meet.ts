@@ -101,7 +101,7 @@ export async function startScreen(): Promise<{ readonly env: Record<string, stri
   }
   if (process.platform !== "linux") return { env: {}, stop: () => {} };
   if (spawnSync("which", ["Xvfb"]).status !== 0) return undefined;
-  const screen: ChildProcess = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1280x900x24", "-nolisten", "tcp"], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
+  const screen: ChildProcess = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", "1280x900x24", "-nolisten", "tcp", "-noreset"], { stdio: ["ignore", "ignore", "ignore", "pipe"] });
   let number = "";
   screen.stdio[3]!.on("data", (data: Buffer) => (number += String(data)));
   for (const until = Date.now() + WAIT_MS; !number.includes("\n") && Date.now() < until; ) await sleep(50);

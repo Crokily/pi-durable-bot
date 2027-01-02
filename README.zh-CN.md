@@ -93,9 +93,9 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | **你的数据** | 留在你的机器上，在每个 bot 的文件夹里 | 发给 SpaceXSI | 发给 OpenAI | 发给 Anthropic | 发给 Anthropic | 发给 Meta |
 | **定制** | 想做什么都行。改代码、加工具、接你自己的系统 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 |
 
-<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对（Grok Bot：12 月 28 日），之后可能有变化。你的数据：agent 和 judge 都用本地模型时，什么都不会离开你的机器；用云端模型时，请求会发给你选的服务商。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
+<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对（Grok Bot：12 月 28 日），之后可能有变化。你的数据：agent 和 judge 都用本地模型时，模型请求不会离开你的机器；用云端模型时，请求会发给你选的服务商。Pots 每天给 pots.sh 发一次版本号，不发别的（[每日计数](#daily-count)）。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
 
-**任何模型。** 用你已经在付的订阅登录一次，或者用 [pi](https://github.com/earendil-works/pi) 支持的 40 多家服务商里任意一家的 API key，或者指向任何 OpenAI 兼容的接口（vLLM、SGLang、代理），或者用 Ollama、LM Studio、llama.cpp 跑本地模型。bot 用的是 pi 自己的模型层，pi 能用的模型，bot 都能用。agent 和 judge 都用本地模型的话，什么都不会离开你的机器。你不会被绑在一家模型厂商上。
+**任何模型。** 用你已经在付的订阅登录一次，或者用 [pi](https://github.com/earendil-works/pi) 支持的 40 多家服务商里任意一家的 API key，或者指向任何 OpenAI 兼容的接口（vLLM、SGLang、代理），或者用 Ollama、LM Studio、llama.cpp 跑本地模型。bot 用的是 pi 自己的模型层，pi 能用的模型，bot 都能用。agent 和 judge 都用本地模型的话，模型请求不会离开你的机器。你不会被绑在一家模型厂商上。
 
 **任何渠道。** 核心只认五个简单的词：channel、place、thread、message、person。平台的细节都留在各平台自己的 adapter 里。Slack、Discord、Telegram、飞书和 Lark、个人微信和邮件现在都能用，Microsoft Teams、WhatsApp 和 iMessage 是预览版；加一个新平台，就是多写一个 adapter，不用重写。一个 bot 可以在很多渠道里，在哪都是同一个它。[各软件能做什么](docs/channels.md)（英文）。
 
@@ -225,7 +225,7 @@ curl -fsSL https://pots.sh/install.sh | sh
 irm https://pots.sh/install.ps1 | iex
 ```
 
-没有 Node.js 24 或更新版本时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`，在浏览器里打开设置页；在服务器上，它给出一个带二维码的链接，用手机打开。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，运行 `pots update`。
+没有 Node.js 24 或更新版本时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`，在浏览器里打开设置页；在服务器上，它给出一个带二维码的链接，用手机打开。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，运行 `pots update`。Pots 每天告诉 pots.sh 一次它在跑哪个版本（[每日计数](#daily-count)）。
 
 有问题、卡住了？来 [Discord](https://discord.gg/xuEDHaRts3) 问，里面也有一个 Pots bot 在答。
 
@@ -261,7 +261,8 @@ irm https://pots.sh/install.ps1 | iex
 
 Pots 每天向 npm 查一次最新版本，请求里只有包名。查到新版后，`pots status` 会显示。你私聊的第一个 bot 觉得新版对你有用，才会在聊天时顺带提一句。你同意后，它会升级 Pots，重启这台电脑上的所有 bot。你说「先不升」或没回，即使又出了新版，它也不再问。只有你升级之后，才会有下一次提醒，两次至少隔一周；在稳定版和实验版之间换过以后，可以马上再提醒。
 
-Pots 每天还会告诉 pots.sh（Pots 的网站）一次它在跑哪个版本，这样我们才知道每天有多少个 Pots 在跑。它只发版本号，比如 `0.9.17`：不发名字，不发 ID，也不发聊天内容。pots.sh 只把这个版本当天（UTC）的数加一，别的什么都不存。同一天重启不会再算一次。pots.sh 没收到时，Pots 过一会儿再发。谁都能在 https://pots.sh/count 看到这些数。想关掉，就在 `~/.pots/settings.json` 里写上 `"count": false`，或者让你的 bot 去关。从那以后，什么都不会发给 pots.sh。
+<a id="daily-count"></a>
+Pots 每天还会告诉 pots.sh（Pots 的网站）一次它在跑哪个版本，这样我们才知道每天有多少个 Pots 在跑、跑的是哪些版本。它发给 `https://pots.sh/count` 的内容只有 `{"version":"0.9.17"}`：不发名字，不发 ID，也不发聊天内容。pots.sh 只把这个版本当天（UTC）的计数加一，别的什么都不存。pots.sh 在 Cloudflare 上，和访问任何网站一样，Cloudflare 能看到你的 IP。pots.sh 不把 IP 存到任何地方，只在内存里留到当天（UTC）结束，用来防止同一个地址刷数。一个 Pots 一天只算一次，不管它有几个 bot、重启几次。谁都能在 https://pots.sh/count 看到这些数。想关掉，就让你的 bot 去关，或者在 `~/.pots/settings.json` 里写上 `"count": false`，或者先设好 `DO_NOT_TRACK=1`，再运行安装命令或任意一个 `pots` 命令，它会替你写上这个设置。从那以后，Pots 不再发计数。
 
 卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。这个文件夹之外还会留下：安装命令加的 `PATH`（macOS 和 Linux 上在 shell 的配置文件里）、npm 的缓存，以及 Linux 上的 linger 设置（管理员用 `loginctl disable-linger <用户名>` 关掉）。`~/.pi/` 请留着：它是 pi 自己的文件夹，存着你的模型登录。
 

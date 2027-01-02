@@ -47,3 +47,39 @@ for (const more of [[], ["-noreset"]])
     stop();
     process.stderr.write(`PROBE xvfb ${more.join(" ") || "default"}: ${JSON.stringify(counts)}\n`);
   });
+
+// Chrome itself, started while another client comes and goes so that the server resets often.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromePath } from "./support/chrome.ts";
+
+for (const more of [[], ["-noreset"]])
+  test(`chrome on xvfb ${more.join(" ") || "as the tests start it"}, while another client comes and goes`, { timeout: 600_000 }, async () => {
+    const chrome = chromePath()!;
+    const { display, stop } = await xvfb(more);
+    let flapping = true;
+    const flapper = (async () => {
+      while (flapping) await client(display);
+    })();
+    const results: Record<string, number> = {};
+    const samples: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const profile = mkdtempSync(join(tmpdir(), "pots-xr-"));
+      const child = spawn(chrome, [`--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--enable-logging=stderr", "--v=0", "about:blank"], { env: { ...process.env, DISPLAY: `:${display}` }, stdio: ["ignore", "ignore", "pipe"], detached: true });
+      let err = "";
+      child.stderr!.on("data", (d: Buffer) => (err += String(d)));
+      const code = await Promise.race([new Promise<string>((r) => child.once("exit", (c, s) => r(`exit ${c} ${s}`))), sleep(4_000, "running")]);
+      results[code] = (results[code] ?? 0) + 1;
+      if (code !== "running" && samples.length < 2) samples.push(err.split("\n").filter((l) => /ERROR|FATAL|X server|platform/.test(l)).slice(0, 6).join(" | "));
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {}
+      await sleep(300);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+    flapping = false;
+    await flapper;
+    stop();
+    process.stderr.write(`PROBE chrome xvfb ${more.join(" ") || "default"}: ${JSON.stringify(results)} ${samples.join(" || ")}\n`);
+  });

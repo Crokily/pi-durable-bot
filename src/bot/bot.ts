@@ -513,8 +513,8 @@ export class Bot implements WakeTarget {
       const look = routines.find((routine) => routine.name === LOOK.name);
       const untouched = look?.cron === LOOK_BEFORE.cron && look.child === LOOK.child && look.model === null && look.thinking === null;
       if ((first && !look) || untouched) {
-        await timers.addRoutine(LOOK);
         if (!routines.some((routine) => routine.name === LOOK_WHOLE.name)) await timers.addRoutine(LOOK_WHOLE);
+        await timers.addRoutine(LOOK);
       }
       await sql.run("INSERT OR IGNORE INTO bot_state (key, value) VALUES ('look_added', ?), ('look_whole_added', ?)", VERSION, VERSION);
     }

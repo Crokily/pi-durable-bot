@@ -357,7 +357,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(looks).toMatch(/- look-whole: [^\n]*\n {2}next: \d{4}-\d{2}-\d{2} 08:00:00 /);
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    expect(lastPrompt()).toContain("Pots added default routines to each bot once.");
+    expect(lastPrompt()).toContain("Pots adds default routines to a bot once,");
     expect(lastPrompt()).toContain("look, at 11:00, 14:00, 17:00 and 20:00, looks for what the people you work for would want to know or have done now. look-whole, at 8:00,");
     expect(lastPrompt()).not.toContain("fallback check-in");
     expect(existsSync(join(gateway.botDir, "bot.json.error"))).toBe(false);
@@ -434,6 +434,9 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     before("DELETE FROM bot_routines WHERE name = 'look'");
     await gateway.start();
     expect(routines()).toEqual([]);
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    expect(lastPrompt()).toContain("look-whole came later: a bot whose look people had changed or removed by then did not get it.");
   });
 
   it("gives a look that still has its first text the new one at the upgrade, at the times it has now, and leaves one that was changed", async () => {

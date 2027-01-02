@@ -12,10 +12,10 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 
 ## Driving conventions
 
-- A person writes on the test channel with `verify.ts say <id> <place> <person> <text>`. A place named `dm-...` is a DM, `group-...` a group, any other name a channel. `@bot` in the text mentions the bot.
+- A person writes on the test channel with `verify.ts say <id> <place> <person> <text>`. A place named `dm-...` is a DM, `group-...` a group, any other name a channel. `@bot` in the text mentions the bot. A person presses a button of the bot's message with `verify.ts press <id> <place> <person> <message id> <button>`, such as `once:choice:2`.
 - A person edits, deletes, reacts or joins with `node scripts/test-platform.ts <run dir>/platform edit|delete|react|join ...` (verify.ts writes only messages).
 - `verify.ts pots <id> <args>` runs the checkout's `pots` as the bot's shell does (`send`, `wake`, `routine`, `page`, `form`, `children`, ...). Use it to test a mechanism. Use a model script when the step is that the agent reaches it.
-- `--bot <bot>` on `say`, `platform`, `db` and `wait` serves another bot of the run (several-bots.md). A text `-` comes from stdin.
+- `--bot <bot>` on `say`, `press`, `platform`, `db` and `wait` serves another bot of the run (several-bots.md). A text `-` comes from stdin.
 - The fake model's default script answers each wake with one `send` of `ack: <the wake's first line>` to the wake's first place, and as a judge says yes only to messages about pricing. For other behavior, write a script (default export `(request, key) => reply`, as `journeys/burst-sends.ts`) and pass `up <id> --script <file>`. A reply is `{text}`, `{call: {name, arguments}}`, `{calls: [...]}` or `{fail: {status, message, headers}}`. Helpers such as `isChild`, `isPing` and `coworker` are in `test/support/fake-model.ts`.
 - `verify.ts pots` gives no terminal and stops a command after 120 seconds. For a question in a terminal, or a command that waits longer, use a shell of the run: `eval "$(node .agents/skills/verify-pots/verify.ts env <id>)"`, then `node <checkout>/src/cli/pots.ts <args>`, inside `tmux new-session -d -s <id>-tty` with `tmux send-keys` and `tmux capture-pane -p`. That tmux is the run's own server, which `down` stops: run every `tmux` command in a shell of the run.
 - Links to the bot's pages (page, password, login, desktop, chat for another device) use `publicUrl` in `<home>/settings.json`, else a Cloudflare Quick Tunnel. For a local link, read the port from `verify.ts pots <id> status` (`pages: port <N>`) and add `"publicUrl": "http://localhost:<N>"` there. With `127.0.0.1` in it, the links for this computer only (`chat --browser`, the setup page), which are at that address, answer 403. Keep the other keys: without `pagePort`, the port and so the links can change at the next start.
@@ -53,25 +53,25 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [install-line.md](install-line.md) | `install.sh --no-init` in a throwaway HOME, Linux arm64 | the line with `pots init` and the service, the update run, macOS, Windows, `install.ps1` (CI) |
 | [web-installer.md](web-installer.md) | setup page in headless Chrome, Firefox, WebKit, desktop and phone width | real phone, subscription sign-in, the computer's own browser |
 | [init-terminal.md](init-terminal.md) | `pots init` with flags, or in tmux, with the run's gateway up | the service step, `--system`, Windows' admin prompt (CI) |
-| [chat-apps.md](chat-apps.md) | test channel, Slack, Discord, Feishu, email (AgentMail), Telegram (the bot's side), a channel that cannot connect | a person on Telegram, Teams, WeChat, WhatsApp, the bot's own browser setup |
+| [chat-apps.md](chat-apps.md) | test channel, Slack, Discord, Feishu, email (AgentMail), Telegram (the bot's side), a channel that cannot connect or cannot be made, a `bot.json` with an error | a person on Telegram, Teams, WeChat, WhatsApp, iMessage, the bot's own browser setup |
 | [messages.md](messages.md) | test channel, terminal, a private Slack channel, email; Telegram sends and edits; Discord and Feishu with a person by hand | a person on Telegram, Teams, WeChat, WhatsApp |
-| [buttons-forms.md](buttons-forms.md) | Discord with clicks in the shared desktop's Chrome; Slack and Telegram buttons posted | test channel (no buttons), Slack and Telegram clicks, Teams, WhatsApp, Feishu clicks |
+| [buttons-forms.md](buttons-forms.md) | the test channel's choices and presses; Discord with clicks in the shared desktop's Chrome; Slack and Telegram buttons posted | Slack and Telegram clicks, Teams, WhatsApp, Feishu clicks |
 | [files.md](files.md) | test channel in, chat page upload, Slack and Telegram out | Telegram in, Teams, WeChat, WhatsApp, phone file pickers |
 | [schedule.md](schedule.md) | Linux, any channel, real clock | a computer asleep or off (a stopped gateway stands in) |
 | [children.md](children.md) | Linux with the fake model | a real model choosing children's models |
 | [model-outage.md](model-outage.md) | fake model failures, lines on test channel, terminal, Slack | real provider limits and headers |
-| [pages.md](pages.md) | five pages in headless browsers, loopback or Quick Tunnel; desktop on a run-owned Xvnc | real phone, subscription sign-in, shared desktop, macOS and Windows VNC |
+| [pages.md](pages.md) | five pages in headless browsers, loopback or Quick Tunnel, in English and Portuguese; desktop on a run-owned Xvnc | real phone, subscription sign-in, shared desktop, macOS and Windows VNC |
 | [meetings.md](meetings.md) | a page that stands in for Meet, with a model script; a real Google Meet call with a real model: in, hear, see, speak, present, stop, restart, retention | a Google Workspace's own rules; the voices of macOS and Windows |
 | [memory.md](memory.md) | memory files, index, tidy, turn page with model scripts | a real model's choice of what to keep |
-| [wake-judge.md](wake-judge.md) | `judge: main` and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
+| [wake-judge.md](wake-judge.md) | `judge: main`, `steer`, a place too long for the judge and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
 | [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, the release notice, `pots admin` refusing on Linux | `pots service` here, the bot's own update, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |
-| [mcp.md](mcp.md) | `pots mcp add`, `list`, `remove` on the run's pi folder; a model script's `codemode` call | `pots mcp login` with a real OAuth server, a real model choosing a tool |
+| [mcp.md](mcp.md) | `pots mcp add`, `list`, `remove` on the run's pi folder; a model script's `codemode` call; an app's call through the bot's socket | `pots mcp login` with a real OAuth server, a real model choosing a tool |
 | [several-bots.md](several-bots.md) | several bots in one run's gateway, terminal and test channel | two bots of one run on Slack |
 | [chat.md](chat.md) | `pots chat -m`, `pots chat` in tmux, chat page in headless browsers | real phone, macOS and Windows terminals |
 
 ## Runs that proved this map
 
-Linux arm64, 2026-12-19, 2026-12-22 (`up-`) and 2026-12-26 (`g26-`), evidence in `.verify/<run>/` of the checkout that ran them, or where `POTS_VERIFY_EVIDENCE` pointed (not committed), each with a `README.md`.
+Linux arm64, 2026-12-19, 2026-12-22 (`up-`), 2026-12-26 (`g26-`) and 2027-01-02 (`g02-`), evidence in `.verify/<run>/` of the checkout that ran them, or where `POTS_VERIFY_EVIDENCE` pointed (not committed), each with a `README.md`.
 
 | Run | Feature | Commit | Surfaces | Result |
 |---|---|---|---|---|
@@ -90,3 +90,7 @@ Linux arm64, 2026-12-19, 2026-12-22 (`up-`) and 2026-12-26 (`g26-`), evidence in
 | `g26-all` | 10 bots in one run: messages, time, children, memory, judge, model outage, a channel that is down, pages, chat, sign-ins, a stand-in call; Slack and Telegram | 4dfddfc + this skill's upkeep | test channel, real Slack and Telegram; Chrome 159, Firefox 162 and WebKit 27.2 at desktop and phone width | all as the map says; three bots' channels that could not connect were named in `pots status`, and each bot woken once |
 | `g26-serv`, `g26-rel`, `g26-late`, `g26-rc` | an upgrade on one home, a crash, the logout line; the release notice; late routines; a crash just after a routine's time | 1e3e1cd, then 4dfddfc | test channel, a registry of the run's own | 0.9.11, then 0.9.12, nothing answered twice; one notice; one run for the times that passed; one wake |
 | `g26-init`, `g26-mem` | web and terminal setup, `bot new`, a bot that makes a bot; what the prompt says of the memory's files | 4dfddfc | setup page in the three browsers at both widths, tmux | bots made and answering; a missing file and an unlisted one are named |
+| `g02-all` | 12 bots in one run: messages, choices and presses, Slack, Telegram, outage with 9 tries and a fallback, channels that cannot connect or be made, `bot.json` errors, time, children for a thread and from an app, memory, MCP from an app, judge with `steer` and a long thread, pages in Portuguese, a stand-in call | 5d932a9 + this skill's upkeep | test channel, real Slack and Telegram; Chrome 159, Firefox 162 and WebKit 27.2 at desktop and phone width | all as the map now says; after a crash, the Quick Tunnel twice had no address in 60 s, which `g02-qt` did not show again |
+| `g02-up` | an upgrade from 0.9.16: `look`, `notes.md`, the release notice, a DM while down, a crash, a tidy that fails, the logout line | ad07f22, then 5d932a9 | test channel, a registry of the run's own | `look` and `look-whole` as #452 made them; one notice; each answered once; the failed tidy woke nobody |
+| `g02-init`, `g02-qt`, `install` | setup page with a refused try, `pots init` and `bot new` refusals, a bot that makes a bot, tmux, the proxy; a fresh Quick Tunnel link; the install line twice | 5d932a9 | setup page in the three browsers at both widths, tmux, real Cloudflare, a throwaway HOME | as the map says; the link came after 46 s with its `note` |
+| `g02-fix` | the 12,000-character list, a child through a crash, the tidy's note through a crash | 5d932a9 + this skill's upkeep | test channel | refused at 12,001; the child's command outlived the crash; the note came once |

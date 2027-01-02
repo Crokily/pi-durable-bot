@@ -6,7 +6,7 @@ One computer runs several bots in one gateway, each with its own name, persona, 
 
 ## Sub-features
 
-- `bot-new` `pots bot new <name> [--about] [--model] [--judge] [--id]` waits until the gateway starts the bot.
+- `bot-new` `pots bot new <name> [--about] [--model] [--judge] [--id]` waits until the gateway starts the bot. A blank name is refused; a bot that does not start says why at once.
 - `bot-list` `pots bot list`.
 - `bot-hello` the new bot's first words, in its terminal channel.
 - `bot-pick` `--bot <id>` and `POTS_BOT` choose the bot of a command.
@@ -33,6 +33,7 @@ Preconditions:
 - **Shared memory.** Write `<home>/memory/MEMORY.md` with one line. Each bot has it after its page turns, a new bot from its first request (see memory.md for seeing the prompt).
 - **A bot makes a bot.** With a model script whose answer to `make a bot <name>` is `{call: {name: "bash", arguments: {command: "pots bot new <name> --about test --model fake/coworker"}}}`, run `verify.ts say <id> dm-alice alice "make a bot Ivy"`. `<home>/bots/ivy/` appears and `pots bot list` has it.
 - **Hear each other.** Start with `up <id> --bot-json '{"judge": "main"}'`, then `verify.ts bot-add <id> bloom --bot-json '{"judge": "main", "channels": [{"id": "test", "type": "test", "dir": "<run dir>/platform", "me": "bloom"}]}'`: a channel `test` of your own replaces the bot's own platform. A message in `general` about pricing wakes both. Each bot's `gw_messages` has the other's answer.
+- **Refused.** `verify.ts pots <id> bot new "   " --model fake/coworker` exits 1 with `Give it a name.`. `bot new "Wrong Model" --model nonsense` exits 1 at once with `wrong-model did not start: <home>/bots/wrong-model/bot.json: "model" must be "provider/modelId" (<home>/bots/wrong-model/bot.json.error)`. Its folder stays, `bot list` has it, and `pots status` has `wrong-model: not running: <the same reason>`.
 - **Proof.** `bot list` and `status` output, the `pots chat` output, both `bot.sqlite` files, `verify.ts platform <id> --save platform.txt`.
 
 ## Gotchas

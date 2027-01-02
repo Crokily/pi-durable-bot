@@ -10,6 +10,7 @@ interface SoundPiece {
 }
 
 const TAKE_MS = 1_000;
+const FRAMES_PER_SECOND = 1;
 const FIRST_PICTURE_MS = 30_000;
 
 const BOX = 8;
@@ -27,11 +28,18 @@ function boxes(bytes: Buffer): Map<string, Buffer> {
   return found;
 }
 
-// The layout of mdhd, tfdt and trun, as Chrome reads them: https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/media/formats/mp4/box_definitions.cc
+// The layout of tkhd, mdhd, tfdt and trun, as Chrome reads them: https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/media/formats/mp4/box_definitions.cc
+const trackOf = (moov: Buffer) => boxes(boxes(moov).get("trak") ?? Buffer.alloc(0));
+
 function timescaleOf(moov: Buffer): number | undefined {
-  const mdhd = boxes(boxes(boxes(moov).get("trak") ?? Buffer.alloc(0)).get("mdia") ?? Buffer.alloc(0)).get("mdhd");
+  const mdhd = boxes(trackOf(moov).get("mdia") ?? Buffer.alloc(0)).get("mdhd");
   if (!mdhd) return undefined;
   return mdhd.readUInt32BE(mdhd[0] === 1 ? 20 : 12);
+}
+
+function sizeOf(moov: Buffer): { width: number; height: number } | undefined {
+  const tkhd = trackOf(moov).get("tkhd");
+  return tkhd && { width: tkhd.readUInt16BE(tkhd.length - 8), height: tkhd.readUInt16BE(tkhd.length - 4) };
 }
 
 function endOf(moof: Buffer): number | undefined {
@@ -53,6 +61,7 @@ class WholeFragments {
   #timescale = MS_TIMESCALE;
   #next: number | undefined;
   ms = 0;
+  size: { width: number; height: number } | undefined;
 
   take(bytes: Buffer): Buffer {
     const all = Buffer.concat([this.#rest, bytes]);
@@ -67,7 +76,10 @@ class WholeFragments {
       const type = all.toString("latin1", at + 4, at + BOX);
       const body = all.subarray(at + BOX, at + size);
       at += size;
-      if (type === "moov") this.#timescale = timescaleOf(body) ?? this.#timescale;
+      if (type === "moov") {
+        this.#timescale = timescaleOf(body) ?? this.#timescale;
+        this.size = sizeOf(body);
+      }
       if (type === "moof") {
         this.#next = endOf(body);
         continue;
@@ -153,7 +165,7 @@ export class Recorder {
     const since = Date.now();
     const path = join(this.#folder, `picture-${clock(since)}.mp4`);
     try {
-      const { stream } = await this.#tab.send<{ stream: string }>("Page.startScreenRecording", { audio: false, maxWidth: 1280, maxHeight: 800, frameRate: 1 });
+      const { stream } = await this.#tab.send<{ stream: string }>("Page.startScreenRecording", { audio: false, maxWidth: 1280, maxHeight: 800, frameRate: FRAMES_PER_SECOND });
       let offset = 0;
       const fragments = new WholeFragments();
       for (let ending = false; ; ) {
@@ -167,7 +179,7 @@ export class Recorder {
           const whole = fragments.take(bytes);
           if (whole.length === 0) continue;
           await appendFile(path, whole);
-          this.#picture = { of: "picture", since, path, ...(fragments.ms ? { upTo: since + fragments.ms } : {}) };
+          this.#picture = { of: "picture", since, path, ...(fragments.ms ? { upTo: since + fragments.ms } : {}), ...(fragments.size ? { frames: { ...fragments.size, atMostPerSecond: FRAMES_PER_SECOND } } : {}) };
           continue;
         }
         if (ending) return;

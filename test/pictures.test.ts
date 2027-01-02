@@ -25,7 +25,7 @@ const wakeShowing = (...pictures: CallPicture[]): PlaceWake => ({
     pictures,
     recordings: [
       { of: "sound", since: at - 60_000, upTo: at - 1_000, path: "/calls/sound.webm" },
-      { of: "picture", since: at - 60_000, upTo: at - 3_000, path: "/calls/picture.mp4" },
+      { of: "picture", since: at - 60_000, upTo: at - 3_000, path: "/calls/picture.mp4", frames: { width: 1260, height: 800, atMostPerSecond: 1 } },
     ],
   },
   since: {
@@ -51,11 +51,11 @@ const shownOf = async (messages: readonly Message[]) => picturesIn((await withPi
 const from = { folder, unkept: (name: string) => (name === "seen.jpg" ? Buffer.from("jpeg") : undefined) };
 
 describe("a wake from a call", () => {
-  it("says who is in it, what was said and shown since, and where its sound and picture are, up to when they are written", () => {
+  it("says who is in it, what was said and shown since, where its sound and picture are, up to when they are written, and how large and how often the picture's frames are", () => {
     const text = renderPlaceWake(wakeWith(join(folder, "now.jpg")), STATUS);
     expect(text).toContain("In it now: Ann, Bob and you\nA send there is said aloud.");
     expect(text).toMatch(/Since you last looked \(5\):\n- .* Bob came in\n- .* Bob: the plan is ready\n  The call.*\n- .* New on screen: what Bob presents\n- .* Bob \(you had this before, it reads now\): the plan is not ready\n- .* You: It costs twenty … \(stopped here\)\nNew events/);
-    expect(text).toMatch(/Its sound since [\d:]+ \(.+\), written up to [\d:]+ \(.+\): \/calls\/sound\.webm\nIts picture since [\d:]+ \(.+\), written up to [\d:]+ \(.+\): \/calls\/picture\.mp4/);
+    expect(text).toMatch(/Its sound since [\d:]+ \(.+\), written up to [\d:]+ \(.+\): \/calls\/sound\.webm\nIts picture since [\d:]+ \(.+\), written up to [\d:]+ \(.+\), in frames of 1260 × 800, at most 1 a second: \/calls\/picture\.mp4/);
   });
 
   it("says what it is saying now, what still waits to be said, and why it has no picture", () => {

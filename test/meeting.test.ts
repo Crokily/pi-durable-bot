@@ -559,6 +559,8 @@ process.stdout.write(wav);`,
     await until(async () => (await channel.live!.scene(place))!.recordings.length === 2, 40_000);
     const recording = await until(async () => (await channel.live!.scene(place))!.recordings.find((each) => each.of === "picture" && each.upTo! > each.since));
     expect(wholeBoxes(readFileSync(recording.path))).toBe(true);
+    const { width, height, atMostPerSecond } = recording.frames!;
+    expect({ width: width > 0 && width <= 1280, height: height > 0 && height <= 800, atMostPerSecond }).toEqual({ width: true, height: true, atMostPerSecond: 1 });
     await inPage(channel, "fake.comes(3, 'Bo Chan')");
     await until(() => happened.find((each) => each.kind === "join" && each.person?.name === "Bo Chan"));
     await inPage(channel, "fake.announces('Bo Chan started presenting')");

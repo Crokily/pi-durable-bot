@@ -187,6 +187,7 @@ export interface Recording {
   readonly until?: number;
   readonly upTo?: number;
   readonly path: string;
+  readonly frames?: { readonly width: number; readonly height: number; readonly atMostPerSecond: number };
 }
 
 export interface CallPicture {

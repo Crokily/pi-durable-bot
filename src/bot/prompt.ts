@@ -379,10 +379,11 @@ const listed = (names: readonly string[]) => (names.length < 2 ? names.join("") 
 
 const inside = (text: string) => text.replace(/\r?\n/g, "\n  ");
 
-function renderRecording({ of, since, until, upTo, path }: Recording): string {
+function renderRecording({ of, since, until, upTo, path, frames }: Recording): string {
   const clock = (at: number) => formatClock(at, undefined, true);
   const when = until ? `from ${clock(since)} until ${clock(until)}, no longer recorded` : `since ${clock(since)}${upTo ? `, written up to ${clock(upTo)}` : ""}`;
-  return `Its ${of} ${when}: ${path}`;
+  const size = frames ? `, in frames of ${frames.width} × ${frames.height}, at most ${frames.atMostPerSecond} a second` : "";
+  return `Its ${of} ${when}${size}: ${path}`;
 }
 
 function renderHappened({ kind, at, person, fromMe, text = "", changed }: Happened): string {

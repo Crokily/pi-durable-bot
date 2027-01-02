@@ -1,8 +1,8 @@
-# For a pull request, scripts/changes.ts says which tests run, on which systems, and which TLA+ models, with the reason
-# for each. After a merge, main runs everything: that shows what the selection missed, and nobody waits for it. A
-# release publishes a commit whose run here passed (release.yml). A pull request's jobs check out GitHub's merge of it
-# into the base branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha
-# stays where the pull request started, so main's later changes would count as the pull request's.
+# scripts/changes.ts says which tests run, on which systems, and which TLA+ models, with the reason for each. Nobody
+# waits for main's run after a merge. A release publishes a commit whose run here passed (release.yml). A pull request's
+# jobs check out GitHub's merge of it into the base branch as it is now, and compare it with HEAD^1, the base that merge
+# was built on. The event's base.sha stays where the pull request started, so main's later changes would count as the
+# pull request's.
 name: CI
 
 on:
@@ -45,10 +45,10 @@ jobs:
           node-version: 24
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - id: changes
-        run: node scripts/changes.ts ${{ github.event_name == 'pull_request' && 'HEAD^1' || '--all' }}
+        run: node scripts/changes.ts ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && '--main' || '--all' }}
 
   test:
     needs: changes
@@ -180,11 +180,10 @@ jobs:
             echo "::endgroup::"
           done
 
-  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes. Not on
-  # main, where a model is as its pull request checked it.
+  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes.
   tla:
     needs: changes
-    if: needs.changes.outputs.tla != '[]' && !(github.event_name == 'push' && github.ref_name == 'main')
+    if: needs.changes.outputs.tla != '[]'
     strategy:
       fail-fast: false
       matrix:

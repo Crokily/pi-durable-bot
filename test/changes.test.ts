@@ -30,6 +30,8 @@ const BEFORE = {
   "test/bot.test.ts": 'import { it } from "vitest";\nimport { name } from "../src/bot/bot.ts";\nit("has a name", () => {\n  if (!name) throw new Error("no name");\n});\n',
   "skills/desktop-page/SKILL.md": "# Desktop page\n",
   "docs/install.md": "# Install\n",
+  "spec/Timers.tla": "---- MODULE Timers ----\n(* Timed wakes, as src/gateway/timers.ts keeps them *)\n====\n",
+  "spec/Timers.cfg": "INIT Init\n",
   "AGENTS.md": "A pull request waits for macOS when it changes a file that names `darwin`.\n",
   "package-lock.json": lockfile("2.12.2", "0.25.0"),
 };
@@ -77,6 +79,12 @@ describe("which tests a pull request runs, and why", () => {
     const { tests } = changes({ "src/bot/bot.ts": 'export const name = "Grace";\n' });
     expect(tests?.value).toBe("test/bot.test.ts");
     expect(tests?.why).toContain("1 imports what changed");
+  });
+
+  it("a test file that changed, as itself", () => {
+    const { tests } = changes({ "test/bot.test.ts": BEFORE["test/bot.test.ts"].replace("has a name", "has its name") });
+    expect(tests?.value).toBe("test/bot.test.ts");
+    expect(tests?.why).toBe("  test/bot.test.ts changed\n");
   });
 
   it("the two tests that read the skills, for a skill alone, which no test imports", () => {
@@ -137,7 +145,20 @@ describe("whether a pull request's tests wait for macOS", () => {
     expect(macos({ "package-lock.json": lockfile("2.12.2", "0.25.1") })).toBe("true");
   });
 
-  it("always on main and in a release, which compare with nothing", () => {
+  it("always after a merge on main and in a run by hand, which compare with nothing", () => {
+    expect(macos({ "src/bot/bot.ts": 'export const name = "Grace";\n' }, "--main")).toBe("true");
     expect(macos({ "src/bot/bot.ts": 'export const name = "Grace";\n' }, "--all")).toBe("true");
+  });
+});
+
+describe("what main runs after a merge, and a run by hand with mode=full", () => {
+  it("every test on the three systems, with no model on main and every model by hand", () => {
+    const change = { "src/gateway/timers.ts": "export const AGAIN_MS = 1_000;\n" };
+    const main = changes(change, "--main");
+    expect([main.tests?.value, main.macos?.value, main.tla?.value]).toEqual(["all", "true", "[]"]);
+    expect(main.tla?.why).toContain("no model: each is as its pull request checked it");
+    const byHand = changes(change, "--all");
+    expect([byHand.tests?.value, byHand.macos?.value, byHand.tla?.value]).toEqual(["all", "true", '["Timers.cfg"]']);
+    expect(byHand.tla?.why).toContain("a run by hand with mode=full");
   });
 });

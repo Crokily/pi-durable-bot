@@ -4,11 +4,13 @@ import { join, relative, sep } from "node:path";
 import { changedPaths, git, models, read, root } from "./checks.ts";
 
 const base = process.argv[2];
-if (!base) throw new Error("usage: node scripts/changes.ts <base> | --all");
-const all = base === "--all";
-const changed = all ? [] : [...changedPaths(base)];
-const from = all ? "" : git("merge-base", base, "HEAD").trim();
-const EVERYTHING = "--all runs everything, as on main after a merge, for a release and by hand";
+if (!base) throw new Error("usage: node scripts/changes.ts <base> | --main | --all");
+const whole = new Map([
+  ["--main", "--main, after a merge: every test on the three systems, which shows what a pull request's choice missed, and no model: each is as its pull request checked it"],
+  ["--all", "--all, a run by hand with mode=full: every test on the three systems, and every model"],
+]).get(base);
+const changed = whole ? [] : [...changedPaths(base)];
+const from = whole ? "" : git("merge-base", base, "HEAD").trim();
 const RUN_BY_THIS_JOB = ["scripts/changes.ts", "scripts/docs.ts", "test/changes.test.ts", "test/docs.test.ts"];
 const PAGE = /^(?:LICENSE|(?:README(?:\.[\w-]+)?|CONTRIBUTING|SECURITY|CHANGELOG)\.md|docs\/(?:[^/]+\.md|media\/[^/]+\.(?:png|jpe?g|gif|webp|svg|mp4|webm|mov)))$/;
 const SKILL_READERS = ["test/skills.test.ts", "test/pages.test.ts"];
@@ -36,7 +38,7 @@ function relatedTests(): string[] {
 }
 
 function tests(): Decision {
-  if (all) return { value: "all", why: [EVERYTHING] };
+  if (whole) return { value: "all", why: [whole] };
   const code = changed.find((path) => !PAGE.test(path));
   const readPage = code ? undefined : changed.map((page) => ({ page, reader: readerOf(page) })).find(({ reader }) => reader);
   const cause = code ?? (readPage && `${readPage.page}, which ${readPage.reader} reads,`);
@@ -45,10 +47,13 @@ function tests(): Decision {
   const skills = changed.filter((path) => /^(?:skills|pi-package)\//.test(path));
   const files = [...new Set([...related, ...(skills.length ? SKILL_READERS : [])])];
   if (!files.length) return { value: "all", why: [`${cause} changed, and no test imports what changed`] };
+  const changedTests = related.filter((file) => changed.includes(file));
+  const importers = related.length - changedTests.length;
   return {
     value: files.join(" "),
     why: [
-      ...(related.length ? [`${related.length} ${related.length === 1 ? "imports" : "import"} what changed: vitest list --changed ${from.slice(0, 12)}`] : []),
+      ...(changedTests.length ? [`${changedTests.join(", ")} changed`] : []),
+      ...(importers ? [`${importers} ${importers === 1 ? "imports" : "import"} what changed: vitest list --changed ${from.slice(0, 12)}`] : []),
       ...(skills.length ? [`${SKILL_READERS.join(" and ")} read ${skills[0]}${skills.length > 1 ? ` and ${skills.length - 1} more` : ""}`] : []),
     ],
   };
@@ -62,7 +67,7 @@ function namingDarwin(rev: string, paths: string[]): string[] {
 }
 
 function macos(): Decision {
-  if (all) return { value: "true", why: [EVERYTHING] };
+  if (whole) return { value: "true", why: [whole] };
   const files = changed.filter((path) => path !== LOCKFILE && !path.endsWith(".md"));
   const why = [
     ...files.filter((path) => MAC_PATH.test(path)).map((path) => `${path}: mac, macos or imsg is a word of its path`),
@@ -75,14 +80,14 @@ function macos(): Decision {
 
 function tla(): Decision {
   const touched = models().flatMap((model) => {
-    if (all) return [{ model, cause: "" }];
+    if (base === "--all") return [{ model, cause: "" }];
     const cause = [model.path, ...model.configs.map((c) => `spec/${c}`), ...model.code].find((p) => changed.includes(p));
     return cause ? [{ model, cause }] : [];
   });
   return {
     value: JSON.stringify(touched.flatMap(({ model }) => model.configs)),
     why:
-      all ? [EVERYTHING]
+      whole ? [whole]
       : touched.length ? touched.map(({ model, cause }) => (cause === model.path || cause.endsWith(".cfg") ? `${cause} changed` : `${model.path} names ${cause}, which changed`))
       : ["no model, configuration of one or file a model names changed"],
   };
@@ -94,4 +99,4 @@ const output = Object.entries(decisions)
   .join("");
 for (const [name, { value, why }] of Object.entries(decisions)) process.stdout.write(`${name}=${value}\n${why.map((line) => `  ${line}\n`).join("")}`);
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, output);
-if (!all) process.exitCode = spawnSync(process.execPath, [join(root, "scripts/docs.ts"), base], { cwd: root, stdio: "inherit" }).status ?? 1;
+if (!whole) process.exitCode = spawnSync(process.execPath, [join(root, "scripts/docs.ts"), base], { cwd: root, stdio: "inherit" }).status ?? 1;
